@@ -1,0 +1,3 @@
+[submodule ".playbook"]
+	path = .playbook
+	url = https://github.com/Muneeb912-cmd/ai-engineering-playbook

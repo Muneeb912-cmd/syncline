@@ -1,0 +1,49 @@
+{
+  "name": "@syncline/redux",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Redux Toolkit binding for Syncline: reducer, middleware, action creators, selectors and matchers.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/cjs/index.js",
+  "module": "./dist/esm/index.js",
+  "types": "./dist/esm/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Muneeb912-cmd/syncline.git",
+    "directory": "packages/redux"
+  },
+  "homepage": "https://github.com/Muneeb912-cmd/syncline/tree/main/packages/redux#readme",
+  "bugs": "https://github.com/Muneeb912-cmd/syncline/issues",
+  "dependencies": {},
+  "peerDependencies": {
+    "@reduxjs/toolkit": ">=1.9.0",
+    "redux": ">=4.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@reduxjs/toolkit": {
+      "optional": true
+    },
+    "redux": {
+      "optional": true
+    }
+  }
+}

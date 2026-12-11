@@ -1,0 +1,28 @@
+{
+  // Shared compiler settings. `lib` is pinned to ES2019 on purpose: it makes
+  // newer built-ins (Object.hasOwn, Array.prototype.at, structuredClone, ...)
+  // a type error, which enforces the legacy-support rules in ENGINEERING.md §10.
+  // Packages that need platform APIs (DOM, fetch) declare the minimal types
+  // they use instead of adding a whole lib.
+  "compilerOptions": {
+    "target": "es2019",
+    "lib": ["es2019"],
+    "module": "es2020",
+    "moduleResolution": "bundler",
+    "types": [],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "declaration": true,
+    "declarationMap": true,
+    "sourceMap": true,
+    "skipLibCheck": false,
+    "forceConsistentCasingInFileNames": true
+  }
+}

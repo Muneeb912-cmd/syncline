@@ -140,26 +140,25 @@ Docs will include **"bring your own storage" recipes** for `op-sqlite`, `expo-sq
 ### 5.2 Runtime view
 
 ```mermaid
-flowchart LR
-  subgraph App
-    UI[Components] -- dispatch(put/patch/delete) --> MW[Redux middleware]
-    UI -- useSelector --> RS[(Redux store<br/>sync slice)]
+flowchart TB
+  subgraph App["Your app"]
+    direction LR
+    UI[Components] -- "dispatch put / patch / remove" --> MW[Syncline middleware]
+    MW -- "syncline/changed" --> RS[(Redux store<br/>syncline slice)]
+    RS -- useSelector --> UI
   end
   subgraph Core["@syncline/core"]
-    ENG[Engine]
-    OB[(Outbox)]
-    RB[Rebase]
-    CL[HLC clock]
-    SCH[Scheduler<br/>backoff + jitter]
+    direction LR
+    ENG[Engine] --> OB[(Outbox)]
+    ENG --> RB[Rebase +<br/>conflict policies]
+    ENG --> CL[HLC clock]
+    ENG --> SCH[Scheduler<br/>backoff + jitter]
   end
-  MW --> ENG
+  MW -- mutations --> ENG
   ENG -- events --> MW
-  MW -- "syncline/changed" --> RS
-  ENG <--> ST[(Storage adapter<br/>SQLite · IndexedDB · memory)]
-  ENG --> OB
-  ENG --> RB
+  ENG <--> ST[(Storage adapter<br/>OS SQLite · IndexedDB · memory)]
   SCH --> TR[Transport<br/>fetch · custom]
-  TR <-- "pull / push (HTTP JSON)" --> SV[(Any backend<br/>implementing the spec)]
+  TR <-- "pull / push · JSON over HTTP" --> SV[(Any backend<br/>implementing the spec)]
 ```
 
 ### 5.3 Data model on the device

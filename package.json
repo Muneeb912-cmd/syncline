@@ -1,0 +1,27 @@
+{
+  "name": "syncline-monorepo",
+  "private": true,
+  "description": "Syncline monorepo: offline-first data sync for React Native and the web.",
+  "license": "MIT",
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node scripts/test.mjs",
+    "typecheck": "tsc -p tsconfig.check.json",
+    "check:packages": "node scripts/check-packages.mjs",
+    "check:size": "node scripts/check-size.mjs",
+    "check:api": "node scripts/check-api.mjs",
+    "api:update": "node scripts/check-api.mjs --update",
+    "check": "npm run typecheck && npm run check:packages && npm run check:size && npm run check:api",
+    "verify": "npm run build && npm test && npm run check"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2"
+  }
+}

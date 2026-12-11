@@ -1,0 +1,40 @@
+{
+  "name": "@syncline/storage-sqlite",
+  "version": "0.0.0",
+  "private": true,
+  "description": "React Native storage adapter for Syncline built on the operating system's own SQLite (Turbo Module).",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/cjs/index.js",
+  "module": "./dist/esm/index.js",
+  "types": "./dist/esm/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Muneeb912-cmd/syncline.git",
+    "directory": "packages/storage-sqlite"
+  },
+  "homepage": "https://github.com/Muneeb912-cmd/syncline/tree/main/packages/storage-sqlite#readme",
+  "bugs": "https://github.com/Muneeb912-cmd/syncline/issues",
+  "dependencies": {},
+  "peerDependencies": {
+    "react-native": ">=0.76.0"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  // Type-check every package with Node's own ESM resolution. This catches
+  // imports without a `.js` extension, which `bundler` resolution allows but
+  // Node rejects at runtime.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "noEmit": true
+  },
+  "include": ["packages/*/src"]
+}

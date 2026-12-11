@@ -1,0 +1,717 @@
+{
+  "spec": "spec/PROTOCOL.md",
+  "format": "spec/vectors/README.md",
+  "scenarios": [
+    {
+      "name": "server-wins ignores an op based on a stale version",
+      "description": "",
+      "config": {
+        "collections": {
+          "todos": {
+            "conflict": "server-wins"
+          }
+        },
+        "now": 1733900000000
+      },
+      "steps": [
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-1",
+                  "clientId": "A",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "a": 1
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000000:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-1",
+                  "status": "applied",
+                  "version": {
+                    "$capture": "v1"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "ops": [
+                {
+                  "opId": "B-1",
+                  "clientId": "B",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "patch",
+                  "fields": {
+                    "a": "B"
+                  },
+                  "baseVersion": {
+                    "$ref": "v1"
+                  },
+                  "hlc": "001733900000001:00000:B"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "B-1",
+                  "status": "applied",
+                  "version": {
+                    "$capture": "v2"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-2",
+                  "clientId": "A",
+                  "seq": 2,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "patch",
+                  "fields": {
+                    "a": "A"
+                  },
+                  "baseVersion": {
+                    "$ref": "v1"
+                  },
+                  "hlc": "001733900000002:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-2",
+                  "status": "merged",
+                  "version": {
+                    "$same": "v2"
+                  },
+                  "fields": {
+                    "a": "B"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a client's own earlier ops do not conflict",
+      "description": "Ops queued together share a baseVersion. Changes since then by the same client are not conflicts (spec \u00a76.2).",
+      "config": {
+        "collections": {
+          "todos": {
+            "conflict": "server-wins"
+          }
+        },
+        "now": 1733900000000
+      },
+      "steps": [
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-1",
+                  "clientId": "A",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "a": 1
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000000:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-1",
+                  "status": "applied",
+                  "version": {
+                    "$capture": "v1"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-2",
+                  "clientId": "A",
+                  "seq": 2,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "patch",
+                  "fields": {
+                    "a": 2
+                  },
+                  "baseVersion": {
+                    "$ref": "v1"
+                  },
+                  "hlc": "001733900000001:00000:A"
+                },
+                {
+                  "opId": "A-3",
+                  "clientId": "A",
+                  "seq": 3,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "patch",
+                  "fields": {
+                    "b": 3
+                  },
+                  "baseVersion": {
+                    "$ref": "v1"
+                  },
+                  "hlc": "001733900000002:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-2",
+                  "status": "applied"
+                },
+                {
+                  "opId": "A-3",
+                  "status": "applied",
+                  "fields": {
+                    "a": 2,
+                    "b": 3
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "manual answers conflict and changes nothing",
+      "description": "",
+      "config": {
+        "collections": {
+          "todos": {
+            "conflict": "manual"
+          }
+        },
+        "now": 1733900000000
+      },
+      "steps": [
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-1",
+                  "clientId": "A",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "a": 1
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000000:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-1",
+                  "status": "applied",
+                  "version": {
+                    "$capture": "v1"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "ops": [
+                {
+                  "opId": "B-1",
+                  "clientId": "B",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "patch",
+                  "fields": {
+                    "a": "B"
+                  },
+                  "baseVersion": {
+                    "$ref": "v1"
+                  },
+                  "hlc": "001733900000001:00000:B"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "B-1",
+                  "status": "applied",
+                  "version": {
+                    "$capture": "v2"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-2",
+                  "clientId": "A",
+                  "seq": 2,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "patch",
+                  "fields": {
+                    "a": "A"
+                  },
+                  "baseVersion": {
+                    "$ref": "v1"
+                  },
+                  "hlc": "001733900000002:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-2",
+                  "status": "conflict",
+                  "version": {
+                    "$same": "v2"
+                  },
+                  "deleted": false,
+                  "fields": {
+                    "a": "B"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "client-wins applies a patch to a deleted record",
+      "description": "",
+      "config": {
+        "collections": {
+          "todos": {
+            "conflict": "client-wins"
+          }
+        },
+        "now": 1733900000000
+      },
+      "steps": [
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-1",
+                  "clientId": "A",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "a": 1
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000000:00000:A"
+                },
+                {
+                  "opId": "A-2",
+                  "clientId": "A",
+                  "seq": 2,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "delete",
+                  "baseVersion": null,
+                  "hlc": "001733900000010:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-1",
+                  "status": "applied"
+                },
+                {
+                  "opId": "A-2",
+                  "status": "applied"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "ops": [
+                {
+                  "opId": "B-1",
+                  "clientId": "B",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "patch",
+                  "fields": {
+                    "b": 2
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000005:00000:B"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "B-1",
+                  "status": "applied",
+                  "deleted": false,
+                  "fields": {
+                    "b": 2
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "server-order: the last op to arrive wins, whatever its HLC",
+      "description": "",
+      "config": {
+        "collections": {
+          "todos": {
+            "conflict": "server-order"
+          }
+        },
+        "now": 1733900000000
+      },
+      "steps": [
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-1",
+                  "clientId": "A",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "a": "A"
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900005000:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-1",
+                  "status": "applied"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "ops": [
+                {
+                  "opId": "B-1",
+                  "clientId": "B",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "patch",
+                  "fields": {
+                    "a": "B"
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000001:00000:B"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "B-1",
+                  "status": "applied",
+                  "fields": {
+                    "a": "B"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "policies are per collection",
+      "description": "",
+      "config": {
+        "collections": {
+          "lww": {},
+          "order": {
+            "conflict": "server-order"
+          }
+        },
+        "now": 1733900000000
+      },
+      "steps": [
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-1",
+                  "clientId": "A",
+                  "seq": 1,
+                  "collection": "lww",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "a": "A"
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900005000:00000:A"
+                },
+                {
+                  "opId": "A-2",
+                  "clientId": "A",
+                  "seq": 2,
+                  "collection": "order",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "a": "A"
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900005000:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-1",
+                  "status": "applied"
+                },
+                {
+                  "opId": "A-2",
+                  "status": "applied"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "ops": [
+                {
+                  "opId": "B-1",
+                  "clientId": "B",
+                  "seq": 1,
+                  "collection": "lww",
+                  "recordId": "r1",
+                  "kind": "patch",
+                  "fields": {
+                    "a": "B"
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000001:00000:B"
+                },
+                {
+                  "opId": "B-2",
+                  "clientId": "B",
+                  "seq": 2,
+                  "collection": "order",
+                  "recordId": "r1",
+                  "kind": "patch",
+                  "fields": {
+                    "a": "B"
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000001:00000:B"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "B-1",
+                  "status": "merged",
+                  "fields": {
+                    "a": "A"
+                  }
+                },
+                {
+                  "opId": "B-2",
+                  "status": "applied",
+                  "fields": {
+                    "a": "B"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

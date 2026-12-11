@@ -1,0 +1,62 @@
+{
+  "spec": "spec/PROTOCOL.md §4.2",
+  "description": "Merging a new op (next) into a pending op that was never sent. The merged op keeps pending's opId, seq and baseVersion and takes next's hlc. onlyOp: pending is the record's only op in the outbox.",
+  "cases": [
+    {
+      "name": "patch + patch = patch with both sets of fields",
+      "pending": { "kind": "patch", "fields": { "a": 1, "b": 1 }, "baseVersion": "7" },
+      "next": { "kind": "patch", "fields": { "b": 2, "c": 2 } },
+      "onlyOp": true,
+      "expect": { "action": "replace", "op": { "kind": "patch", "fields": { "a": 1, "b": 2, "c": 2 }, "baseVersion": "7" } }
+    },
+    {
+      "name": "put + patch = put with both sets of fields",
+      "pending": { "kind": "put", "fields": { "a": 1 }, "baseVersion": null },
+      "next": { "kind": "patch", "fields": { "b": 2 } },
+      "onlyOp": true,
+      "expect": { "action": "replace", "op": { "kind": "put", "fields": { "a": 1, "b": 2 }, "baseVersion": null } }
+    },
+    {
+      "name": "patch + put = put",
+      "pending": { "kind": "patch", "fields": { "a": 1 }, "baseVersion": "7" },
+      "next": { "kind": "put", "fields": { "z": 9 } },
+      "onlyOp": true,
+      "expect": { "action": "replace", "op": { "kind": "put", "fields": { "z": 9 }, "baseVersion": "7" } }
+    },
+    {
+      "name": "patch + delete = delete",
+      "pending": { "kind": "patch", "fields": { "a": 1 }, "baseVersion": "7" },
+      "next": { "kind": "delete" },
+      "onlyOp": true,
+      "expect": { "action": "replace", "op": { "kind": "delete", "baseVersion": "7" } }
+    },
+    {
+      "name": "create the server never saw + delete = nothing",
+      "pending": { "kind": "put", "fields": { "a": 1 }, "baseVersion": null },
+      "next": { "kind": "delete" },
+      "onlyOp": true,
+      "expect": { "action": "drop" }
+    },
+    {
+      "name": "create + delete is not dropped if an earlier op for the record was already sent",
+      "pending": { "kind": "put", "fields": { "a": 1 }, "baseVersion": null },
+      "next": { "kind": "delete" },
+      "onlyOp": false,
+      "expect": { "action": "replace", "op": { "kind": "delete", "baseVersion": null } }
+    },
+    {
+      "name": "put of a record the server has + delete = delete",
+      "pending": { "kind": "put", "fields": { "a": 1 }, "baseVersion": "3" },
+      "next": { "kind": "delete" },
+      "onlyOp": true,
+      "expect": { "action": "replace", "op": { "kind": "delete", "baseVersion": "3" } }
+    },
+    {
+      "name": "delete + put = put",
+      "pending": { "kind": "delete", "baseVersion": "3" },
+      "next": { "kind": "put", "fields": { "a": 2 } },
+      "onlyOp": true,
+      "expect": { "action": "replace", "op": { "kind": "put", "fields": { "a": 2 }, "baseVersion": "3" } }
+    }
+  ]
+}

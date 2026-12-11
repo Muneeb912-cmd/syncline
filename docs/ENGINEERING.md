@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| **Status** | Phase 0 (foundations): workspace, CI and ADRs in place. No library code yet. |
+| **Status** | Phase 1 (protocol and core engine). |
 | **Document owner** | Project maintainer |
 | **Last updated** | 2026-12-11 |
 | **Applies to** | `syncline` monorepo, all packages |
@@ -192,7 +192,7 @@ Each row has a full record in [`docs/adr/`](adr/README.md): D*n* is ADR *n*. A c
 | D5 | Conflict strategy | (a) Server order (last arrival wins). (b) Client wins. (c) **Field-level last-writer-wins by HLC, server-evaluated (default)**, with per-collection overrides. (d) CRDT everywhere. | **(c)**, with policies `lww-field` (default), `server-wins`, `client-wins`, `server-order` and `manual` | Field-level LWW means two users editing different fields of the same record both win. An HLC means a week-old offline edit does not overwrite this morning's edit just because it arrived later, which is the main flaw of (a). CRDTs cost payload size and server complexity that CRUD apps don't need, so we keep them as an extension (§11). | A user needs text merging. We would add a CRDT field type, not change the default. |
 | D6 | Ordering and clocks | (a) Device wall clock. (b) Server timestamps only. (c) Vector clocks. (d) **Hybrid Logical Clock (HLC)**, combined with the server sequence for cursors. | **(d)** | An HLC stays close to wall time, never goes backwards, and orders events between devices even when clocks are skewed. Vector clocks grow with the number of devices. The pull cursor is always the server's own sequence and never a timestamp. | — |
 | D7 | Record IDs | (a) Server-assigned (needs a round trip, and offline creates need ID remapping). (b) UUIDv4. (c) **UUIDv7, generated on the client.** | **(c)** | You can create records offline and reference them right away. UUIDv7 is time-ordered, so SQLite and Postgres B-tree inserts stay local. It is an RFC 9562 standard that every backend can store. | — |
-| D8 | Deletes | (a) Hard delete. (b) **Tombstones with a retention window, plus a reset protocol.** | **(b)** | Without tombstones, offline devices never learn about deletes. Retention is bounded, and devices older than the window get `RESET_REQUIRED` and resync fully (§7.6). Concurrent delete and update: **delete wins**, unless the collection sets `resurrectOnUpdate`. | — |
+| D8 | Deletes | (a) Hard delete. (b) **Tombstones with a retention window, plus a reset protocol.** | **(b)** | Without tombstones, offline devices never learn about deletes. Retention is bounded, and devices older than the window get `RESET_REQUIRED` and resync fully (spec §8). Concurrent delete and update: **delete wins**, unless the collection sets `resurrectOnUpdate`. | — |
 | D9 | Wire format | (a) Protobuf or MessagePack. (b) **JSON over HTTP.** | **(b)** | Works in every language, readable when debugging, needs no codec dependency, and gzip on the server closes most of the size gap. The transport interface allows a binary codec later. | Payload size is measured as a real problem. |
 | D10 | Transport | (a) WebSocket only. (b) **Request/response pull and push, with an optional "poke" channel.** | **(b)** | Works through every proxy and CDN, has no connection state, and fits serverless backends. Real-time updates come from an optional poke (WebSocket, SSE or push notification) that only triggers a pull. Correctness never depends on it. | — |
 | D11 | Native storage on React Native | (a) Depend on op-sqlite. (b) Depend on expo-sqlite. (c) **Our own small Turbo Module over the OS's built-in SQLite**, plus BYO adapters for (a) and (b). | **(c)** | Meets the no-third-party rule. The OS SQLite is maintained by Apple and Google. We need about 6 native methods (open, exec, query, transaction, close, random bytes), so the module stays small. Users already on op-sqlite or expo-sqlite can plug those in through the adapter interface. | Profiling shows the OS SQLite is too slow for target workloads. Then document op-sqlite as the recommended BYO adapter. |
@@ -209,113 +209,27 @@ Each row has a full record in [`docs/adr/`](adr/README.md): D*n* is ADR *n*. A c
 
 ## 7. Sync protocol specification (v1 draft)
 
-This section becomes `spec/PROTOCOL.md` in Phase 1, with JSON test vectors in `spec/vectors/`.
+> **The normative spec is [`spec/PROTOCOL.md`](../spec/PROTOCOL.md)**, with conformance vectors in [`spec/vectors/`](../spec/vectors/README.md). This section is a summary. Where they differ, the spec wins. What changed from this document's first draft is recorded in [ADR 0020](adr/0020-protocol-v1-refinements.md).
 
-### 7.1 Concepts
-
-- **Client:** one installation, with a stable `clientId` (UUIDv7) created on first run.
-- **Collection:** a named set of records, such as `todos`.
-- **Record:** a JSON object with `id` (UUIDv7 string) and user fields. Reserved keys start with `$`.
-- **Operation (op):** `put` (create or replace), `patch` (set some fields) or `delete`.
-- **Version:** the server change sequence number of the last write to a record. It is a monotonic integer, encoded as a string to stay safe past 2^53.
-- **Cursor:** opaque string from the server. Clients store it and send it back unchanged.
-
-### 7.2 Operation
-
-```json
-{
-  "opId": "0193b7e4-...",
-  "clientId": "0193b7a0-...",
-  "seq": 42,
-  "collection": "todos",
-  "recordId": "0193b7e4-...",
-  "kind": "patch",
-  "fields": { "title": "Buy milk", "done": false },
-  "baseVersion": "1871",
-  "hlc": "0001733900000000:0003:0193b7a0"
-}
-```
-
-`seq` increases by 1 per client and lets the server detect gaps. The `hlc` is encoded so that plain string comparison gives the correct order.
-
-### 7.3 Push
-
-`POST {base}/push`
-
-```json
-{ "protocol": 1, "schemaVersion": 3, "clientId": "...", "ops": [ /* ≤ 500 ops, ascending seq */ ] }
-```
-
-Response:
-
-```json
-{
-  "results": [
-    { "opId": "...", "status": "applied",  "version": "1902", "record": { } },
-    { "opId": "...", "status": "merged",   "version": "1903", "record": { } },
-    { "opId": "...", "status": "conflict", "server": { }, "version": "1900" },
-    { "opId": "...", "status": "rejected", "code": "VALIDATION", "message": "title too long" }
-  ]
-}
-```
-
-Rules:
-
-- **Idempotent.** The server stores processed `(clientId, opId)` pairs. A repeated op returns its original result.
-- **Ordered.** The server processes one client's ops in `seq` order. If there is a gap (missing seq), it stops at the gap and returns results only up to it.
-- **Authorized per op.** The server checks that the authenticated user may write this record. Being in the client's outbox grants nothing.
-- `rejected` is permanent. The client rolls back the op and emits `syncline/rejected`. Temporary failures use HTTP 5xx or 429 so the client retries.
-
-### 7.4 Pull
-
-`POST {base}/pull`
-
-```json
-{ "protocol": 1, "schemaVersion": 3, "clientId": "...", "cursor": "c_18a0", "limit": 1000 }
-```
-
-```json
-{
-  "changes": [
-    { "collection": "todos", "id": "...", "version": "1904", "record": { }, "deleted": false }
-  ],
-  "cursor": "c_18b2",
-  "hasMore": true
-}
-```
-
-- The server returns only records the user may read. Scoping is the server's job.
-- Changes are in server sequence order. The client applies each page in one transaction and saves the new cursor in the same transaction, so a crash mid-pull resumes cleanly.
-- `cursor: null` means first sync: the server sends a snapshot of all visible records, then continues from its current sequence.
-
-### 7.5 Sync cycle
-
-1. **Push first**, until the outbox is empty or a non-retryable error occurs.
-2. **Pull** until `hasMore` is false.
-3. Rebase any records whose shadows changed.
-
-The scheduler triggers a cycle on app start, on foreground, after a local mutation (debounced, default 1 s), on a poke, on `setOnline(true)` and on a periodic timer. On failure it retries with exponential backoff and full jitter: base 1 s, capped at 5 min.
-
-### 7.6 Errors and control responses
-
-| Response | Meaning | Client behaviour |
+| Topic | In short | Spec |
 |---|---|---|
-| `401` / `403` | Auth expired or missing | Pause sync, emit `syncline/authRequired`, resume on `setAuth()` |
-| `409 RESET_REQUIRED` | Cursor is older than tombstone retention | Keep the outbox, clear the view and shadows, pull from `cursor: null`, rebase the outbox |
-| `426 UPGRADE_REQUIRED` | Client protocol or schema too old | Stop syncing, keep writing locally, emit `syncline/upgradeRequired` so the app can prompt for an update |
-| `429` / `5xx` / network error | Temporary | Back off and retry. Honour `Retry-After`. |
+| Endpoints | `POST {base}/push` and `POST {base}/pull`, JSON in and out | §1 |
+| Clock | Hybrid Logical Clock, encoded so string order is time order. The server re-stamps clients more than 1 h ahead. | §3 |
+| Operations | `put` (replace), `patch` (set fields), `delete`. `seq` strictly increases per client, gaps allowed, because pending ops may be compacted before they are sent. | §4 |
+| Push | Up to 500 ops. Per-op answers: `applied`, `merged`, `duplicate`, `conflict`, `rejected`. Anything at or below a client's highest processed `seq` is a duplicate. | §5 |
+| Conflicts | Per collection: `lww-field` (default), `server-order`, `server-wins`, `client-wins`, `manual`. Delete wins over a patch. | §6 |
+| Pull | Current state of every changed record since an opaque cursor, in version order, up to 1000 per page. A pull from `null` is a snapshot. | §7 |
+| Tombstones | Kept at least 30 days. An older cursor gets `RESET_REQUIRED`, and the client snapshots, keeping its outbox. | §8 |
+| Errors | `400`, `401`/`403`, `409 RESET_REQUIRED`, `413`, `426 UPGRADE_REQUIRED`, `429`/`5xx` retry | §9 |
 
-### 7.7 What a backend must store
+### 7.1 What a backend must store
 
-- A **change log** or per-row `version` from one monotonic sequence (for example a Postgres `bigserial` or sequence).
-- **Tombstones** (`deleted_at`, `version`), kept for at least the retention window (default 30 days, configurable).
-- **Field HLCs** per record, for `lww-field`: a small JSON object `{ field: hlc }`.
-- An **idempotency table**: `(client_id, op_id) → result`, kept for at least the retention window.
-- Each client's **last processed seq**.
+- Records with a `version` from one sequence that only increases, plus a per-field HLC map for `lww-field`.
+- **Tombstones** for at least the retention window, and the highest version it has pruned.
+- Each client's **highest processed `seq`**, for at least the retention window since its last push. This replaces a table of every processed op ID: because `seq` only increases, one number per client is enough to detect duplicates.
+- Which user each `clientId` belongs to.
 
-The reference server (`@syncline/server`) implements all of this in about 500 lines on `node:sqlite`. Its tests double as the **conformance suite** that any backend can run against itself.
-
----
+The reference server (`@syncline/server`, `createSyncServer`) implements all of this in memory. Phase 2 adds HTTP and `node:sqlite`, and a command that runs the vectors against any backend.
 
 ## 8. Redux Toolkit integration
 
@@ -404,28 +318,25 @@ A `syncedBaseQuery` that reads from the local store when offline, and an `onQuer
 
 ### 9.1 Adapter interface (summary)
 
+The full contract, with comments, is in [`packages/core/src/storage.ts`](../packages/core/src/storage.ts).
+
 ```ts
 interface StorageAdapter {
-  readonly capabilities: { transactions: true; maxBatch?: number };
-  open(schema: LocalSchema): Promise<void>;
-  transaction<T>(fn: (tx: StorageTx) => Promise<T>): Promise<T>; // all-or-nothing
+  open(): Promise<void>;
+  transaction<T>(fn: (tx: StorageTx) => Promise<T>): Promise<T>; // all-or-nothing, never overlapping
   close(): Promise<void>;
 }
 interface StorageTx {
-  getRecords(col: string, ids: string[]): Promise<Row[]>;
-  scanRecords(col: string, opts?: { after?: string; limit?: number }): Promise<Row[]>;
-  putRecords(col: string, rows: Row[]): Promise<void>;
-  deleteRecords(col: string, ids: string[]): Promise<void>;
-  getShadows / putShadows / deleteShadows   // same shape
-  appendOps(ops: Op[]): Promise<void>;
-  readOps(opts: { limit: number }): Promise<Op[]>;
-  removeOps(opIds: string[]): Promise<void>;
-  getMeta(key: string): Promise<string | null>;
-  setMeta(key: string, value: string): Promise<void>;
+  getRecord / listRecords / putRecord / deleteRecord     // the view the app reads
+  getShadow / listShadowIds / putShadow / deleteShadow   // confirmed copies of records with pending ops
+  listOps(limit?) / listRecordOps / putOp / deleteOp / countOps   // the outbox, in seq order
+  listConflicts / putConflict / deleteConflict
+  getMeta / setMeta                                       // client id, cursor, clock, seq
+  clear()
 }
 ```
 
-The conformance suite `@syncline/core/storage-tests` runs against every adapter, including users' own.
+Methods work on one row at a time. That keeps the engine simple; adapters that cross a bridge (the native SQLite module) can buffer writes and flush them at commit. The contract tests in [`test/support/storage-contract.mjs`](../test/support/storage-contract.mjs) run against every adapter, and Phase 4 publishes them for users' own adapters.
 
 ### 9.2 Adapters
 
@@ -512,9 +423,9 @@ Rules that protect future work:
 |---|---|---|---|---|
 | R1 | App killed during a write | Lost or half-written data | High on mobile | One transaction for data, shadow and outbox. The promise resolves only after commit. Crash-injection tests (§14). |
 | R2 | App killed during pull | Cursor ahead of applied data, or the reverse | High | Page and cursor committed in the same transaction. Pages are idempotent to re-apply. |
-| R3 | Same op pushed twice (timeout, then retry) | Duplicate records or double increments | High | Server idempotency on `(clientId, opId)`. Ops describe final values, not increments. Counters use a future CRDT field. |
-| R4 | Device clock wrong by hours or days | Wrong conflict winner | Medium | HLC. The server rejects HLCs more than a configured window ahead of its own clock (default 1 h) and the client re-stamps. Pull cursors never use time. |
-| R5 | Device offline longer than tombstone retention | Deleted records come back | Low to medium | `RESET_REQUIRED`, full resync and outbox rebase (§7.6). |
+| R3 | Same op pushed twice (timeout, then retry) | Duplicate records or double increments | High | The server treats any op at or below a client's highest processed `seq` as a duplicate. Ops describe final values, not increments. Counters use a future CRDT field. |
+| R4 | Device clock wrong by hours or days | Wrong conflict winner | Medium | HLC. The server re-stamps an op whose HLC is more than 1 h ahead of its own clock, and clients merge the server's HLC from every response, so a clock that is behind catches up. Pull cursors never use time. |
+| R5 | Device offline longer than tombstone retention | Deleted records come back | Low to medium | `RESET_REQUIRED`, full resync and outbox rebase (spec §7.3, §8). |
 | R6 | Outbox grows without limit (weeks offline) | Slow startup, slow push | Medium | Compaction: consecutive patches to the same record merge, and put plus delete before push cancel out. Batch push at 500 ops. Warn at 10k pending. |
 | R7 | Poison op (server always rejects it) | Queue blocked forever | Medium | `rejected` is permanent: roll back, keep a dead-letter record, emit an event, continue. Temporary errors retry. |
 | R8 | Op depends on a rejected op (child of a rejected parent) | Orphaned data | Low to medium | The server rejects with `DEPENDENCY`. The client rolls back. Docs recommend validating foreign keys on the server. |

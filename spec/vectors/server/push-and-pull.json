@@ -1,0 +1,327 @@
+{
+  "spec": "spec/PROTOCOL.md",
+  "format": "spec/vectors/README.md",
+  "scenarios": [
+    {
+      "name": "create, patch and pull",
+      "description": "A put creates a record, a patch changes one field, a snapshot pull returns the current state and a pull from its cursor returns nothing.",
+      "config": {
+        "collections": {
+          "todos": {}
+        },
+        "now": 1733900000000
+      },
+      "steps": [
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-1",
+                  "clientId": "A",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "title": "milk",
+                    "done": false
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000000:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-1",
+                  "status": "applied",
+                  "version": {
+                    "$capture": "v1"
+                  },
+                  "deleted": false,
+                  "fields": {
+                    "title": "milk",
+                    "done": false
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-2",
+                  "clientId": "A",
+                  "seq": 2,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "patch",
+                  "fields": {
+                    "done": true
+                  },
+                  "baseVersion": {
+                    "$ref": "v1"
+                  },
+                  "hlc": "001733900000001:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-2",
+                  "status": "applied",
+                  "version": {
+                    "$newer": "v1"
+                  },
+                  "deleted": false,
+                  "fields": {
+                    "title": "milk",
+                    "done": true
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "pull": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "cursor": null,
+              "limit": 1000
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "changes": [
+                {
+                  "collection": "todos",
+                  "id": "r1",
+                  "deleted": false,
+                  "fields": {
+                    "title": "milk",
+                    "done": true
+                  },
+                  "version": {
+                    "$capture": "v2"
+                  }
+                }
+              ],
+              "cursor": {
+                "$capture": "c1"
+              },
+              "hasMore": false
+            }
+          }
+        },
+        {
+          "pull": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "cursor": {
+                "$ref": "c1"
+              },
+              "limit": 1000
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "changes": [],
+              "hasMore": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "put replaces the whole record",
+      "description": "Fields not listed in a put are removed.",
+      "config": {
+        "collections": {
+          "todos": {}
+        },
+        "now": 1733900000000
+      },
+      "steps": [
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-1",
+                  "clientId": "A",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "a": 1,
+                    "b": 2
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000000:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-1",
+                  "status": "applied",
+                  "fields": {
+                    "a": 1,
+                    "b": 2
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-2",
+                  "clientId": "A",
+                  "seq": 2,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "c": 3
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000001:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-2",
+                  "status": "applied",
+                  "deleted": false,
+                  "fields": {
+                    "c": 3
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "patch on a record that never existed",
+      "description": "A patch never creates a record. The answer is merged, with version null and deleted true.",
+      "config": {
+        "collections": {
+          "todos": {}
+        },
+        "now": 1733900000000
+      },
+      "steps": [
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-1",
+                  "clientId": "A",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "ghost",
+                  "kind": "patch",
+                  "fields": {
+                    "a": 1
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000000:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-1",
+                  "status": "merged",
+                  "version": null,
+                  "deleted": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "pull": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "cursor": null,
+              "limit": 1000
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "changes": [],
+              "hasMore": false
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

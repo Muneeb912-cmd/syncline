@@ -1,0 +1,650 @@
+{
+  "spec": "spec/PROTOCOL.md",
+  "format": "spec/vectors/README.md",
+  "scenarios": [
+    {
+      "name": "an expired cursor gets RESET_REQUIRED",
+      "description": "",
+      "config": {
+        "collections": {
+          "todos": {}
+        },
+        "now": 1733900000000,
+        "tombstoneRetentionMs": 120000
+      },
+      "steps": [
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-1",
+                  "clientId": "A",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "a": 1
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000000:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-1",
+                  "status": "applied"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "pull": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "cursor": null,
+              "limit": 1000
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "changes": [
+                {
+                  "id": "r1"
+                }
+              ],
+              "cursor": {
+                "$capture": "old"
+              },
+              "hasMore": false
+            }
+          }
+        },
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-2",
+                  "clientId": "A",
+                  "seq": 2,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "delete",
+                  "baseVersion": null,
+                  "hlc": "001733900000001:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-2",
+                  "status": "applied"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "advanceTime": 120001
+        },
+        {
+          "pruneTombstones": true
+        },
+        {
+          "pull": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "cursor": {
+                "$ref": "old"
+              },
+              "limit": 1000
+            }
+          },
+          "expect": {
+            "status": 409,
+            "body": {
+              "code": "RESET_REQUIRED"
+            }
+          }
+        },
+        {
+          "pull": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "cursor": null,
+              "limit": 1000
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "changes": [],
+              "hasMore": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a pull from a recent cursor returns tombstones",
+      "description": "",
+      "config": {
+        "collections": {
+          "todos": {}
+        },
+        "now": 1733900000000
+      },
+      "steps": [
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-1",
+                  "clientId": "A",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "a": 1
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000000:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-1",
+                  "status": "applied"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "pull": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "cursor": null,
+              "limit": 1000
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "changes": [
+                {
+                  "id": "r1"
+                }
+              ],
+              "cursor": {
+                "$capture": "c1"
+              },
+              "hasMore": false
+            }
+          }
+        },
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-2",
+                  "clientId": "A",
+                  "seq": 2,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "delete",
+                  "baseVersion": null,
+                  "hlc": "001733900000001:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-2",
+                  "status": "applied"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "pull": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "cursor": {
+                "$ref": "c1"
+              },
+              "limit": 1000
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "changes": [
+                {
+                  "id": "r1",
+                  "deleted": true
+                }
+              ],
+              "hasMore": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a snapshot skips old tombstones but delivers deletes made while it pages",
+      "description": "r1 is returned live on page 1, then deleted. The snapshot's next page must carry the tombstone, or the client would keep r1 forever (spec \u00a77.2).",
+      "config": {
+        "collections": {
+          "todos": {}
+        },
+        "now": 1733900000000
+      },
+      "steps": [
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-1",
+                  "clientId": "A",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r0",
+                  "kind": "put",
+                  "fields": {
+                    "a": 0
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000000:00000:A"
+                },
+                {
+                  "opId": "A-2",
+                  "clientId": "A",
+                  "seq": 2,
+                  "collection": "todos",
+                  "recordId": "r0",
+                  "kind": "delete",
+                  "baseVersion": null,
+                  "hlc": "001733900000001:00000:A"
+                },
+                {
+                  "opId": "A-3",
+                  "clientId": "A",
+                  "seq": 3,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "a": 1
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000002:00000:A"
+                },
+                {
+                  "opId": "A-4",
+                  "clientId": "A",
+                  "seq": 4,
+                  "collection": "todos",
+                  "recordId": "r2",
+                  "kind": "put",
+                  "fields": {
+                    "a": 2
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000003:00000:A"
+                },
+                {
+                  "opId": "A-5",
+                  "clientId": "A",
+                  "seq": 5,
+                  "collection": "todos",
+                  "recordId": "r3",
+                  "kind": "put",
+                  "fields": {
+                    "a": 3
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000004:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-1",
+                  "status": "applied"
+                },
+                {
+                  "opId": "A-2",
+                  "status": "applied"
+                },
+                {
+                  "opId": "A-3",
+                  "status": "applied"
+                },
+                {
+                  "opId": "A-4",
+                  "status": "applied"
+                },
+                {
+                  "opId": "A-5",
+                  "status": "applied"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "pull": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "cursor": null,
+              "limit": 1
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "changes": [
+                {
+                  "id": "r1"
+                }
+              ],
+              "cursor": {
+                "$capture": "s1"
+              },
+              "hasMore": true
+            }
+          }
+        },
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-6",
+                  "clientId": "A",
+                  "seq": 6,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "delete",
+                  "baseVersion": null,
+                  "hlc": "001733900000005:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-6",
+                  "status": "applied"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "pull": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "cursor": {
+                "$ref": "s1"
+              },
+              "limit": 5
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "changes": [
+                {
+                  "id": "r2"
+                },
+                {
+                  "id": "r3"
+                },
+                {
+                  "id": "r1",
+                  "deleted": true
+                }
+              ],
+              "hasMore": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "pruning old tombstones does not reset a snapshot",
+      "description": "",
+      "config": {
+        "collections": {
+          "todos": {}
+        },
+        "now": 1733900000000,
+        "tombstoneRetentionMs": 120000
+      },
+      "steps": [
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-1",
+                  "clientId": "A",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r0",
+                  "kind": "put",
+                  "fields": {
+                    "a": 0
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000000:00000:A"
+                },
+                {
+                  "opId": "A-2",
+                  "clientId": "A",
+                  "seq": 2,
+                  "collection": "todos",
+                  "recordId": "r0",
+                  "kind": "delete",
+                  "baseVersion": null,
+                  "hlc": "001733900000001:00000:A"
+                },
+                {
+                  "opId": "A-3",
+                  "clientId": "A",
+                  "seq": 3,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "a": 1
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000002:00000:A"
+                },
+                {
+                  "opId": "A-4",
+                  "clientId": "A",
+                  "seq": 4,
+                  "collection": "todos",
+                  "recordId": "r2",
+                  "kind": "put",
+                  "fields": {
+                    "a": 2
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000003:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-1",
+                  "status": "applied"
+                },
+                {
+                  "opId": "A-2",
+                  "status": "applied"
+                },
+                {
+                  "opId": "A-3",
+                  "status": "applied"
+                },
+                {
+                  "opId": "A-4",
+                  "status": "applied"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "advanceTime": 120001
+        },
+        {
+          "pull": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "cursor": null,
+              "limit": 1
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "changes": [
+                {
+                  "id": "r1"
+                }
+              ],
+              "cursor": {
+                "$capture": "s1"
+              },
+              "hasMore": true
+            }
+          }
+        },
+        {
+          "pruneTombstones": true
+        },
+        {
+          "pull": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "cursor": {
+                "$ref": "s1"
+              },
+              "limit": 5
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "changes": [
+                {
+                  "id": "r2"
+                }
+              ],
+              "hasMore": false
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -12,6 +12,19 @@ Offline-first data sync for React Native and the web. It works with any backend,
 - Synced data appears in your Redux store as `createEntityAdapter`-shaped state
 - Storage on the OS's built-in SQLite (iOS/Android), IndexedDB (web) or your own adapter
 
+## Development
+
+Requires Node 18 or later.
+
+```bash
+git clone --recurse-submodules https://github.com/Muneeb912-cmd/syncline.git
+cd syncline
+npm ci
+npm run verify   # build, test, typecheck, dependency guard, size budgets, API reports
+```
+
+Design decisions are recorded in [docs/adr/](docs/adr/README.md).
+
 ## License
 
 [MIT](LICENSE)

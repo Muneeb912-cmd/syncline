@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| **Status** | Phase 0 (foundations). No library code yet. |
+| **Status** | Phase 0 (foundations): workspace, CI and ADRs in place. No library code yet. |
 | **Document owner** | Project maintainer |
 | **Last updated** | 2026-12-11 |
 | **Applies to** | `syncline` monorepo, all packages |
@@ -181,7 +181,7 @@ Push ack: remove the acknowledged ops. If a record has no pending ops left, the 
 
 ## 6. Decision log: choices we had, and choices we made
 
-Each row becomes an ADR in `docs/adr/` when the phase that depends on it starts. "Revisit when" says what would make us change our mind.
+Each row has a full record in [`docs/adr/`](adr/README.md): D*n* is ADR *n*. A changed decision gets a new ADR that supersedes the old one. "Revisit when" says what would make us change our mind.
 
 | # | Decision | Options considered | **Chosen** | Why | Revisit when |
 |---|---|---|---|---|---|
@@ -199,7 +199,7 @@ Each row becomes an ADR in `docs/adr/` when the phase that depends on it starts.
 | D12 | Native module architecture | (a) Support the Old Architecture bridge too. (b) **New Architecture (Turbo Module) only.** | **(b)** | The New Architecture became the default in RN 0.76, and RN 0.82 dropped the legacy architecture. Supporting both doubles native testing for a shrinking audience. Old-architecture apps can still use the JS core with a BYO adapter (§10). | — |
 | D13 | Package layout | (a) One package with subpath exports. (b) **Monorepo of small packages.** | **(b)** | Native code must not ship to web-only users. Redux and React users each install only what they use. Each package can be versioned independently if needed (we start with all packages on the same version). | — |
 | D14 | Monorepo tooling | (a) Turborepo, Nx or Lerna. (b) **npm workspaces plus plain Node scripts.** | **(b)** | Built into npm, nothing to keep updated. | The build takes more than 2 minutes. |
-| D15 | Dev tooling | (a) Jest, ESLint, Prettier, tsup, Changesets. (b) **TypeScript only, `node:test`, `tsc` builds, our own scripts for release, size and API checks.** | **(b)**, plus Prettier as an optional formatter | Runtime purity is the hard rule. Keeping dev deps tiny also means CI never breaks on a tool upgrade. `node:test` and `node:assert` cover what we need. The example app is the exception: it uses Expo or the RN CLI as an app, not as a library dependency. | A dev tool would save more time than it costs to maintain. |
+| D15 | Dev tooling | (a) Jest, ESLint, Prettier, tsup, Changesets. (b) **TypeScript only, `node:test`, `tsc` builds, our own scripts for release, size and API checks.** | **(b)** | Runtime purity is the hard rule. Keeping dev deps tiny also means CI never breaks on a tool upgrade. `node:test` and `node:assert` cover what we need. The example app is the exception: it uses Expo or the RN CLI as an app, not as a library dependency. | A dev tool would save more time than it costs to maintain. |
 | D16 | Language and output | **TypeScript source, compiled to ES2019 JS, dual ESM and CJS, plus `.d.ts`.** | — | ES2019 runs on Hermes, older JavaScriptCore and every evergreen browser without polyfills (§10). Dual output works with Metro, webpack, Vite and Node. | — |
 | D17 | Redux integration | (a) Store enhancer. (b) Wrap `configureStore`. (c) **Middleware plus reducer plus plain action creators, no runtime import of Redux.** | **(c)** | Middleware is the most stable Redux extension point, unchanged since 2015. With no runtime import, one build works with Redux 4 and 5 and RTK 1.9 and 2.x. | — |
 | D18 | Network detection | (a) Depend on NetInfo. (b) **Treat transport failures as offline, plus an optional `setOnline()` signal the app can feed.** | **(b)** | No dependency. A failed request is the real proof of being offline, because a "connected" Wi-Fi with no internet fools every reachability API. | — |

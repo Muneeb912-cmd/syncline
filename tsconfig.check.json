@@ -8,5 +8,5 @@
     "moduleResolution": "nodenext",
     "noEmit": true
   },
-  "include": ["packages/*/src"]
+  "include": ["packages/*/src", "packages/*/types"]
 }

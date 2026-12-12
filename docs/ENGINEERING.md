@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| **Status** | Phase 2 (reference server and conformance). |
+| **Status** | Phase 3 (Redux Toolkit binding). |
 | **Document owner** | Project maintainer |
 | **Last updated** | 2026-12-11 |
 | **Applies to** | `syncline` monorepo, all packages |
@@ -233,33 +233,29 @@ The reference server (`@syncline/server`) implements all of this on a pluggable 
 
 ## 8. Redux Toolkit integration
 
+The guide is in [`packages/redux/README.md`](../packages/redux/README.md), and a todo app before and after adding sync is in [`examples/redux-todo`](../examples/redux-todo/README.md). Design details and what changed from the first draft: [ADR 0022](adr/0022-redux-binding-design.md).
+
 ### 8.1 Setup
 
 ```ts
-import { configureStore } from '@reduxjs/toolkit';
-import { createSyncEngine, fetchTransport } from '@syncline/core';
-import { createSyncRedux } from '@syncline/redux';
-import { sqliteStorage } from '@syncline/storage-sqlite';
-
 const engine = createSyncEngine({
-  storage: sqliteStorage({ name: 'app.db' }),
+  storage, // an adapter from §9
   transport: fetchTransport({ url: 'https://api.example.com/sync', getHeaders: getAuthHeaders }),
-  collections: {
-    todos:    { conflict: 'lww-field' },
-    comments: { conflict: 'server-wins', mirror: false }, // large: not mirrored into Redux
-  },
+  collections: { todos: {}, comments: { mirror: false } }, // comments: large, kept out of Redux
   schemaVersion: 1,
 });
 
-const sync = createSyncRedux(engine);
+export const sync = createSyncRedux<{ todos: Todo; comments: Comment }>(engine);
 
 export const store = configureStore({
   reducer: { syncline: sync.reducer, ui: uiReducer },
-  middleware: (getDefault) => getDefault().concat(sync.middleware),
+  middleware: (getDefaultMiddleware) => getDefaultMiddleware().prepend(sync.middleware),
 });
 
-sync.start(store); // hydrates mirrored collections from storage, starts the scheduler
+sync.start(store); // opens the engine, loads its records into the store, starts syncing
 ```
+
+Conflict policies are set on the server (§7), so the client does not name them.
 
 ### 8.2 Writing data
 
@@ -269,43 +265,45 @@ dispatch(sync.actions.patch('todos', todo.id, { done: true }));
 dispatch(sync.actions.remove('todos', todo.id));
 ```
 
-- The middleware intercepts `syncline/mutate`. It returns a promise that resolves once the write is durable (principle 3, §4) and rejects if storage fails.
-- The store updates **at once** through an optimistic `syncline/changed` action, which is reverted if the durable write fails. Set `durability: 'await'` to update the store only after commit.
+- The middleware answers a write with a promise. It resolves once the write is durable (principle 3, §4) and rejects if storage fails.
+- The store shows the write **at once**. Until it is stored, the reducer keeps the stored copy of the record and replays open writes on top, the same rebase the engine does with the server. A failed write is dropped, and what remains is right even if other changes arrived meanwhile. `optimistic: false` shows writes only once stored.
 
 ### 8.3 Reading data
 
 ```ts
 const todos = useSelector(sync.selectors('todos').selectAll);
-const todo  = useSelector((s) => sync.selectors('todos').selectById(s, id));
-const status = useSelector(sync.selectStatus); // { online, syncing, pending, lastSyncedAt, error }
+const todo = useSelector((s) => sync.selectors('todos').selectById(s, id));
+const status = useSelector(sync.selectStatus); // { online, syncing, pending, lastSyncedAt, paused, error, started }
 ```
 
-The state shape is the same as `createEntityAdapter`, so teams can use their existing patterns.
+The state has the shape of `createEntityAdapter`, so `adapter.getSelectors(sync.selectCollection('todos'))` works too. Records are sorted by ID (creation order for UUIDv7) or by `sortComparer`. References change only when data does.
 
 ### 8.4 Bring your own slice (gradual adoption)
 
-An existing slice can stay in charge of its own state and react to sync changes:
+An existing slice can stay in charge of its own state. Name it in `ownSlices` and react to changes:
 
 ```ts
-import { isSyncChange } from '@syncline/redux';
+const sync = createSyncRedux<{ todos: Todo }>(engine, { ownSlices: ['todos'] });
 
 const todosSlice = createSlice({
   name: 'todos',
   initialState: todosAdapter.getInitialState({ filter: 'all' }),
   reducers: { setFilter(state, a) { state.filter = a.payload; } },
   extraReducers: (b) => b.addMatcher(isSyncChange('todos'), (state, { payload }) => {
-    todosAdapter.upsertMany(state, payload.upserted);
+    todosAdapter.upsertMany(state, payload.upserted as Todo[]);
     todosAdapter.removeMany(state, payload.removed);
   }),
 });
 ```
 
+The slice gets the first load and every later change. It sees a local write once it is stored, not before.
+
 ### 8.5 Redux rules we follow
 
 - **Every action is serializable.** HLCs and versions are strings, dates are ISO strings, and there are no class instances. This passes RTK's serializability check.
 - **Plain object actions with `type`, `payload` and `meta`.** They follow the Flux Standard Action shape and show up clearly in Redux DevTools.
-- **Batched dispatches.** A pull page of 1,000 changes is one `syncline/changed` action, not 1,000, so the UI renders once.
-- **No runtime import from `redux` or `@reduxjs/toolkit`.** Types come from `import type`, so we never pin the host app's Redux version.
+- **Batched dispatches.** A pull page of 1,000 changes is one `syncline/changed` action per collection, not 1,000, so the UI renders once.
+- **No runtime import from `redux` or `@reduxjs/toolkit`.** Types come from `import type`, so we never pin the host app's Redux version. `npm run compat:redux` checks RTK 1.9 with Redux 4 and RTK 2 with Redux 5.
 - **Listener middleware works.** Apps can react with `startListening({ matcher: isSyncRejected, effect: showToast })`.
 
 ### 8.6 RTK Query (Phase 6)
@@ -411,6 +409,7 @@ CI runs the native adapter's test suite on the oldest supported Android emulator
 | Validation | `validate` on the server and per collection on the client | |
 | Record IDs | `generateId` per collection | UUIDv7 by default |
 | Changes made by the backend | `write()`, `onCommit` | Admin tools, jobs, notifications |
+| Redux | `ownSlices`, `sortComparer`, `selectState`, `name`, `optimistic`, `mirror` | Several engines can share one store |
 | Timing | `debounceMs`, `pollIntervalMs`, `backoff`, `pushBatchSize`, `pullLimit`, `timers` | Or call `sync()` yourself |
 | Logging | `logger` on the client, `onError` on the server | The client is silent by default |
 
@@ -434,6 +433,7 @@ CI runs the native adapter's test suite on the oldest supported Android emulator
 | A local write | Nothing: flat from 500 to 4,000 pending writes | Device storage |
 | A first sync | The records the user can read | No fixed limit. Ids are held in memory until it ends. |
 | A pull with no news | The number of partitions the user can read | — |
+| A change to a collection in Redux | The records mirrored in that collection: about 2 ms for 10,000 and 14 ms for 50,000 on a laptop | Keep collections over about 10,000 records out of Redux with `mirror: false`, and read them with `engine.list()` |
 | Pushes to one server store | All users' writes: one transaction at a time | The database's write speed. See ADR 0021 for the next step. |
 
 Rules that protect future work:
@@ -491,7 +491,7 @@ All tests run with **`node:test`** and **`node:assert`**, so no test framework i
 | Storage conformance | Every adapter | Shared suite. Memory and IndexedDB in Node (IndexedDB through a minimal in-repo fake), SQLite on simulators and emulators. |
 | **Deterministic simulation** | N clients, 1 server, a simulated network with drops, duplicates, delays and reorders, simulated crashes and clock skew | Seeded PRNG drives the whole schedule. Checks that all clients converge to the server state, no acknowledged write is lost, and the outbox is empty at quiescence. 10,000 seeds in CI nightly, 500 per PR. A failing seed reproduces exactly. |
 | Crash injection | Storage adapter wrapper that throws at a random point inside a transaction | Checks that the database is either fully before or fully after |
-| Redux integration | Real `configureStore` (dev dep) with RTK 1.9 and 2.x, Redux 4 and 5 | Matrix job |
+| Redux integration | Real `configureStore` with RTK 1.9 and 2.x, Redux 4 and 5, types included | `npm run compat:redux`. Each version is installed in its own folder under `compat/redux/`, so the repo's only dev dependency stays TypeScript. |
 | Example app E2E | Expo and RN CLI example apps on iOS and Android | Manual checklist per release at first, automated with Maestro or Detox later (dev-only) |
 | Performance | Apply 1k / 10k changes, push 500 ops, startup with 10k pending | Benchmark script with tracked numbers. A regression over 20% fails the nightly job. |
 | Size | Gzip size of each package entry | Our own script. Over budget fails CI. |

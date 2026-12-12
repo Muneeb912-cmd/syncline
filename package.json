@@ -22,7 +22,8 @@
     "verify": "npm run build && npm test && npm run check",
     "simulate": "node scripts/simulate.mjs",
     "conformance": "node scripts/conformance.mjs",
-    "bench": "node scripts/bench.mjs"
+    "bench": "node scripts/bench.mjs",
+    "compat:redux": "node scripts/compat-redux.mjs"
   },
   "devDependencies": {
     "typescript": "7.0.2"

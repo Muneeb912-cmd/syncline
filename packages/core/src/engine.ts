@@ -151,6 +151,9 @@ export interface SyncEngine {
    */
   batch(writes: Write[]): Promise<(SyncRecord | null)[]>;
 
+  /** A new ID for a record, as `put` would generate it. For code that needs the ID before the write. */
+  createId(collection: string): string;
+
   get(collection: string, id: string): Promise<SyncRecord | null>;
   getAll(collection: string): Promise<SyncRecord[]>;
   /** One page of records in id order, for collections too large to load whole. */
@@ -363,15 +366,25 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     fields?: Fields;
   }
 
+  function configOf(collection: string): CollectionConfig {
+    const config = hasOwn(collections, collection) ? collections[collection] : undefined;
+    if (!config) throw syncError('INVALID', `syncline: unknown collection "${collection}"`);
+    return config;
+  }
+
+  function createId(collection: string): string {
+    const { generateId } = configOf(collection);
+    return generateId ? generateId() : uuidv7(wallClock(), random);
+  }
+
   /** Check a write before opening a transaction, and give a new record its ID. */
   function prepare(w: Write): Prepared {
-    const config = hasOwn(collections, w.collection) ? collections[w.collection] : undefined;
-    if (!config) throw syncError('INVALID', `syncline: unknown collection "${w.collection}"`);
+    const config = configOf(w.collection);
     let id: unknown;
     let fields: Fields | undefined;
     if (w.kind === 'put') {
       const { id: given, ...rest } = w.record;
-      id = given !== undefined ? given : config.generateId ? config.generateId() : uuidv7(wallClock(), random);
+      id = given !== undefined ? given : createId(w.collection);
       fields = rest as Fields;
     } else {
       id = w.id;
@@ -763,6 +776,8 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     async batch(writes) {
       return (await write(writes)).map((r) => (r.fields ? toRecord(r.id, r.fields) : null));
     },
+
+    createId,
 
     async get(collection, id) {
       ensureOpen();

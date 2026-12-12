@@ -18,5 +18,6 @@ Set `REPORTS_ROOT = ~/reports` (keep records out of this public repository; see 
   - `npm run simulate -- --seeds 2000 --http --sqlite`: the same over a real HTTP server and SQLite (Node 22.13+). Run it after changing the server or a store.
   - `npm run conformance`: run the protocol scenarios over HTTP, against the reference server or `-- --url <server>`.
   - `npm run bench`: how costs grow with data size. Run it after changing the engine or a store.
+  - `npm run compat:redux`: check the Redux binding against real RTK 1.9 and 2.x, installed in isolated folders. Run it after changing `@syncline/redux`.
   - `npm run api:update`: rewrite `api/*.api.md` after an intended public API change
 - New decisions go in `docs/adr/` (copy `0000-template.md`).

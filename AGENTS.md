@@ -14,5 +14,6 @@ Set `REPORTS_ROOT = ~/reports` (keep records out of this public repository; see 
   - `npm test`: run all `*.test.mjs` files with `node:test` (needs a build first)
   - `npm run check`: typecheck, package rules (dependency guard), size budgets, API reports
   - `npm run verify`: all of the above, in order. Run it before every commit.
+  - `npm run simulate -- --seeds 10000`: the deterministic simulation (needs a build first). Replay one failure with `-- --seed <n> --verbose`. `npm test` runs 200 seeds.
   - `npm run api:update`: rewrite `api/*.api.md` after an intended public API change
 - New decisions go in `docs/adr/` (copy `0000-template.md`).

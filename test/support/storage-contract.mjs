@@ -76,6 +76,31 @@ export function storageContract(name, makeAdapter) {
     });
   });
 
+  test(`${name}: batched reads and pages`, async () => {
+    const s = await fresh();
+    const ids = (rows) => rows.map((r) => r.id);
+    const row = (id) => ({ id, fields: { of: id }, version: null });
+    await s.transaction(async (tx) => {
+      for (const id of ['b', 'B', 'a', 'é', 'c']) await tx.putRecord('t', row(id));
+      await tx.putRecord('u', row('a'));
+      await tx.putShadow('t', row('b'));
+    });
+    await s.transaction(async (tx) => {
+      await tx.deleteRecord('t', 'c');
+      await tx.putRecord('t', row('d'));
+      const check = async () => {
+        assert.deepEqual(ids(await tx.listRecords('t')), ['B', 'a', 'b', 'd', 'é'], 'plain string order');
+        assert.deepEqual(ids(await tx.listRecords('t', { limit: 2 })), ['B', 'a']);
+        assert.deepEqual(ids(await tx.listRecords('t', { after: 'a', limit: 2 })), ['b', 'd']);
+        assert.deepEqual(ids(await tx.listRecords('t', { after: 'é' })), []);
+        assert.deepEqual(ids(await tx.getRecords('t', ['d', 'c', 'nope', 'a'])).sort(), ['a', 'd']);
+        assert.deepEqual(ids(await tx.getShadows('t', ['a', 'b'])), ['b']);
+        assert.deepEqual(await tx.getRecords('t', []), []);
+      };
+      await check();
+    });
+  });
+
   test(`${name}: ops come back in seq order and putOp replaces by opId`, async () => {
     const s = await fresh();
     await s.transaction(async (tx) => {

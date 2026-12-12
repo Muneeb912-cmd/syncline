@@ -184,7 +184,7 @@ test('after RESET_REQUIRED the client resyncs and keeps its pending writes', asy
   await a.remove('todos', gone.id);
   await a.sync();
   clock.now += 5000;
-  assert.equal(server.pruneTombstones(), 1);
+  assert.equal(await server.pruneTombstones(), 1);
   await b.patch('todos', kept.id, { done: true }); // pending while b resets
   const r = await b.sync();
   assert.equal(r.ok, true);
@@ -307,4 +307,98 @@ test('concurrent sync() calls coalesce', async () => {
   assert.equal(r1.pushed, 1);
   assert.equal(r2.pushed + r3.pushed, 0);
   assert.equal(r2, r3, 'calls made during a run share the follow-up run');
+});
+
+test('batch() stores every change or none, and answers in order', async () => {
+  const { make } = setup();
+  const a = await opened(make());
+  const old = await a.put('todos', { title: 'old' });
+  const events = [];
+  a.on('changed', (e) => events.push(e));
+  const [created, patched, deleted] = await a.batch([
+    { kind: 'put', collection: 'todos', record: { title: 'new' } },
+    { kind: 'patch', collection: 'todos', id: old.id, fields: { done: true } },
+    { kind: 'delete', collection: 'todos', id: 'missing' },
+  ]);
+  assert.equal(created.title, 'new');
+  assert.deepEqual(patched, { id: old.id, title: 'old', done: true });
+  assert.equal(deleted, null);
+  assert.equal(events.length, 1, 'one event for the whole batch');
+
+  await assert.rejects(a.batch([
+    { kind: 'put', collection: 'todos', record: { title: 'lost' } },
+    { kind: 'patch', collection: 'todos', id: 'missing', fields: {} },
+  ]), (e) => e.code === 'NOT_FOUND');
+  assert.equal((await a.getAll('todos')).length, 2, 'the first write was rolled back');
+  assert.deepEqual(await a.batch([]), []);
+});
+
+test('list() pages through a collection in id order', async () => {
+  const { make } = setup();
+  const a = await opened(make());
+  await a.batch(['c', 'a', 'e', 'b', 'd'].map((id) => ({ kind: 'put', collection: 'todos', record: { id } })));
+  const ids = async (page) => (await a.list('todos', page)).map((r) => r.id);
+  assert.deepEqual(await ids({ limit: 2 }), ['a', 'b']);
+  assert.deepEqual(await ids({ after: 'b', limit: 2 }), ['c', 'd']);
+  assert.deepEqual(await ids({ after: 'd', limit: 2 }), ['e']);
+});
+
+test('collections can bring their own ids and validation', async () => {
+  const { make } = setup();
+  let n = 0;
+  const a = await opened(make({ collections: { todos: { generateId: () => `todo-${++n}`, validate: ({ kind, fields }) => (kind === 'put' && !fields.title ? 'title is required' : null) } } }));
+  assert.equal((await a.put('todos', { title: 'x' })).id, 'todo-1');
+  await assert.rejects(a.put('todos', {}), (e) => e.code === 'INVALID' && /title is required/.test(e.message));
+  assert.equal(await a.pendingCount(), 1);
+});
+
+test('a storage adapter may be a class', async () => {
+  const { make } = setup();
+  const inner = memoryStorage();
+  const names = [];
+  await inner.open();
+  await inner.transaction(async (tx) => names.push(...Object.keys(tx)));
+  class Tx {
+    #tx;
+    constructor(tx) { this.#tx = tx; }
+    call(name, args) { return this.#tx[name](...args); }
+  }
+  for (const name of names) Object.defineProperty(Tx.prototype, name, { value(...args) { return this.call(name, args); } });
+  const storage = { open: () => inner.open(), close: () => inner.close(), transaction: (fn) => inner.transaction((tx) => fn(new Tx(tx))) };
+  const a = await opened(make());
+  const b = await opened(make({ storage }));
+  await a.put('todos', { title: 'x' });
+  await a.sync();
+  assert.equal((await b.sync()).ok, true);
+  assert.equal((await b.getAll('todos')).length, 1);
+});
+
+test('a first sync may take any number of pages, but a cursor that stands still is an error', async () => {
+  const { make } = setup();
+  const pages = 1500;
+  const page = (n) => ({ changes: [{ collection: 'todos', id: `r${n}`, version: String(n), deleted: false, fields: {} }], cursor: String(n), hasMore: n < pages, serverHlc: '001733900000000:00000:server' });
+  const big = await opened(make({ transport: { push: async () => ({}), pull: async ({ cursor }) => page(Number(cursor ?? 0) + 1) } }));
+  assert.deepEqual(await big.sync(), { ok: true, pushed: 0, pulled: pages });
+  const stuck = await opened(make({ transport: { push: async () => ({}), pull: async () => ({ ...page(1), cursor: 'same' }) } }));
+  assert.equal((await stuck.sync()).error.code, 'BAD_RESPONSE');
+});
+
+test('a pulled page is read from storage in batches, not record by record', async () => {
+  const { make } = setup();
+  const a = await opened(make());
+  await a.batch(Array.from({ length: 300 }, (_, n) => ({ kind: 'put', collection: 'todos', record: { n } })));
+  await a.sync();
+  const calls = {};
+  const inner = memoryStorage();
+  const storage = {
+    ...inner,
+    transaction: (fn) => inner.transaction((tx) => fn(Object.fromEntries(Object.entries(tx).map(([name, f]) => [name, (...args) => ((calls[name] = (calls[name] ?? 0) + 1), f(...args))])))),
+  };
+  const b = await opened(make({ storage }));
+  await b.sync();
+  assert.equal((await b.getAll('todos')).length, 300);
+  assert.equal(calls.getRecords, 1);
+  assert.equal(calls.getShadows, 1);
+  assert.equal(calls.getRecord ?? 0, 0);
+  assert.equal(calls.getShadow ?? 0, 0);
 });

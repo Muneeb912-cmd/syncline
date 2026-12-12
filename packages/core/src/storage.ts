@@ -44,13 +44,24 @@ export interface ConflictRow {
   at: number;
 }
 
+/** A page of rows in id order. Pass the last id of one page as `after` to get the next. */
+export interface PageOptions {
+  after?: string;
+  limit?: number;
+}
+
 export interface StorageTx {
   getRecord(collection: string, id: string): Promise<RecordRow | null>;
-  listRecords(collection: string): Promise<RecordRow[]>;
+  /** The rows that exist among `ids`, in any order. One query: the engine reads a page at a time. */
+  getRecords(collection: string, ids: string[]): Promise<RecordRow[]>;
+  /** Rows in ascending id order (plain string comparison), after `page.after`, at most `page.limit`. */
+  listRecords(collection: string, page?: PageOptions): Promise<RecordRow[]>;
   putRecord(collection: string, row: RecordRow): Promise<void>;
   deleteRecord(collection: string, id: string): Promise<void>;
 
   getShadow(collection: string, id: string): Promise<ShadowRow | null>;
+  /** The shadows that exist among `ids`, in any order. */
+  getShadows(collection: string, ids: string[]): Promise<ShadowRow[]>;
   /** Ids of every record that has a shadow, in one collection. */
   listShadowIds(collection: string): Promise<string[]>;
   putShadow(collection: string, row: ShadowRow): Promise<void>;
@@ -103,6 +114,10 @@ interface MemoryState {
   ops: Table<OpRow>;
   conflicts: Table<ConflictRow>;
   meta: Table<string>;
+  /** opIds by record, so finding a record's pending ops does not scan the outbox. */
+  opsByRecord: Map<string, Set<string>>;
+  /** Sorted record ids by collection, built when a page is read and dropped when ids change. */
+  sortedIds: Map<string, string[]>;
 }
 
 const TABLES = ['records', 'shadows', 'ops', 'conflicts', 'meta'] as const;
@@ -121,6 +136,8 @@ export function memoryStorage(): StorageAdapter {
     ops: new Table(),
     conflicts: new Table(),
     meta: new Table(),
+    opsByRecord: new Map(),
+    sortedIds: new Map(),
   };
   let queue: Promise<unknown> = Promise.resolve();
   let opened = false;
@@ -132,9 +149,12 @@ export function memoryStorage(): StorageAdapter {
     };
     let cleared = false;
     let done = false;
+    const checkActive = () => {
+      if (done) throw new Error('memoryStorage: transaction already finished');
+    };
 
     function read<T>(table: TableName, k: string): T | null {
-      if (done) throw new Error('memoryStorage: transaction already finished');
+      checkActive();
       const o = overlay[table].get(k);
       if (o !== undefined) return o === DELETED ? null : (clone(o) as T);
       if (cleared) return null;
@@ -142,44 +162,86 @@ export function memoryStorage(): StorageAdapter {
       return v === undefined ? null : (clone(v) as T);
     }
     function write(table: TableName, k: string, value: unknown) {
-      if (done) throw new Error('memoryStorage: transaction already finished');
+      checkActive();
       overlay[table].set(k, value === DELETED ? DELETED : clone(value));
     }
-    function all<T>(table: TableName, prefix?: string): T[] {
-      if (done) throw new Error('memoryStorage: transaction already finished');
-      const out = new Map<string, T>();
-      if (!cleared) for (const [k, v] of (state[table] as Table<unknown>).rows) out.set(k, v as T);
+    /** Every row of a table, not cloned: clone what goes to the caller. */
+    function all<T>(table: TableName, prefix = ''): T[] {
+      checkActive();
+      const rows = new Map<string, unknown>(cleared ? [] : (state[table] as Table<unknown>).rows);
       for (const [k, v] of overlay[table]) {
-        if (v === DELETED) out.delete(k);
-        else out.set(k, v as T);
+        if (v === DELETED) rows.delete(k);
+        else rows.set(k, v);
       }
-      const rows: T[] = [];
-      for (const [k, v] of out) if (prefix === undefined || k.startsWith(prefix)) rows.push(clone(v));
-      return rows;
+      const out: T[] = [];
+      for (const [k, v] of rows) if (k.startsWith(prefix)) out.push(v as T);
+      return out;
     }
     const bySeq = (a: OpRow, b: OpRow) => a.seq - b.seq;
+    function some<T>(table: TableName, keys: Iterable<string>): T[] {
+      const out: T[] = [];
+      for (const k of keys) {
+        const row = read<T>(table, k);
+        if (row !== null) out.push(row);
+      }
+      return out;
+    }
+    function recordOps(c: string, id: string): OpRow[] {
+      const ids = new Set(cleared ? [] : state.opsByRecord.get(key(c, id)));
+      for (const [k, v] of overlay.ops) if (v !== DELETED && (v as OpRow).collection === c && (v as OpRow).recordId === id) ids.add(k);
+      return some<OpRow>('ops', ids).sort(bySeq);
+    }
+    function listRecords(c: string, after: string | undefined, limit: number): RecordRow[] {
+      const prefix = key(c, '');
+      const idsIn = (keys: Iterable<string>) => Array.from(keys).filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length));
+      let ids = state.sortedIds.get(c);
+      if (!ids) state.sortedIds.set(c, (ids = idsIn(state.records.rows.keys()).sort()));
+      const added = idsIn(overlay.records.keys()).filter((id) => !state.records.rows.has(key(c, id)));
+      if (added.length) ids = ids.concat(added).sort();
+      // Binary search for the first id after `after`.
+      let i = 0;
+      for (let hi = after === undefined ? 0 : ids.length; i < hi; ) {
+        const mid = (i + hi) >>> 1;
+        if ((ids[mid] as string) > (after as string)) hi = mid;
+        else i = mid + 1;
+      }
+      const out: RecordRow[] = [];
+      for (; i < ids.length && out.length < limit; i++) {
+        const row = read<RecordRow>('records', key(c, ids[i] as string));
+        if (row) out.push(row); // null: deleted in this transaction
+      }
+      return out;
+    }
+    function countOps(): number {
+      let n = cleared ? 0 : state.ops.rows.size;
+      for (const [k, v] of overlay.ops) {
+        const before = !cleared && state.ops.rows.has(k);
+        if (v === DELETED && before) n--;
+        else if (v !== DELETED && !before) n++;
+      }
+      return n;
+    }
 
     const tx: StorageTx = {
       getRecord: async (c, id) => read<RecordRow>('records', key(c, id)),
-      listRecords: async (c) => all<RecordRow>('records', key(c, '')),
+      getRecords: async (c, ids) => some<RecordRow>('records', ids.map((id) => key(c, id))),
+      listRecords: async (c, page = {}) => listRecords(c, page.after, page.limit ?? Infinity),
       putRecord: async (c, row) => write('records', key(c, row.id), row),
       deleteRecord: async (c, id) => write('records', key(c, id), DELETED),
 
       getShadow: async (c, id) => read<ShadowRow>('shadows', key(c, id)),
+      getShadows: async (c, ids) => some<ShadowRow>('shadows', ids.map((id) => key(c, id))),
       listShadowIds: async (c) => all<ShadowRow>('shadows', key(c, '')).map((r) => r.id),
       putShadow: async (c, row) => write('shadows', key(c, row.id), row),
       deleteShadow: async (c, id) => write('shadows', key(c, id), DELETED),
 
-      listOps: async (limit) => {
-        const ops = all<OpRow>('ops').sort(bySeq);
-        return limit === undefined ? ops : ops.slice(0, limit);
-      },
-      listRecordOps: async (c, id) => all<OpRow>('ops').filter((o) => o.collection === c && o.recordId === id).sort(bySeq),
+      listOps: async (limit) => all<OpRow>('ops').sort(bySeq).slice(0, limit).map(clone),
+      listRecordOps: async (c, id) => recordOps(c, id),
       putOp: async (op) => write('ops', op.opId, op),
       deleteOp: async (opId) => write('ops', opId, DELETED),
-      countOps: async () => all<OpRow>('ops').length,
+      countOps: async () => countOps(),
 
-      listConflicts: async () => all<ConflictRow>('conflicts').sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1)),
+      listConflicts: async () => all<ConflictRow>('conflicts').sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1)).map(clone),
       putConflict: async (row) => write('conflicts', row.id, row),
       deleteConflict: async (id) => write('conflicts', id, DELETED),
 
@@ -195,7 +257,24 @@ export function memoryStorage(): StorageAdapter {
     return fn(tx).then(
       (result) => {
         done = true;
-        if (cleared) for (const t of TABLES) (state[t] as Table<unknown>).rows.clear();
+        if (cleared) {
+          for (const t of TABLES) (state[t] as Table<unknown>).rows.clear();
+          state.opsByRecord.clear();
+          state.sortedIds.clear();
+        }
+        for (const [k, v] of overlay.records) {
+          if ((v === DELETED) === state.records.rows.has(k)) state.sortedIds.delete(k.slice(0, k.indexOf('\u0000')));
+        }
+        for (const [k, v] of overlay.ops) {
+          const op = (v === DELETED ? state.ops.rows.get(k) : v) as OpRow | undefined;
+          if (!op) continue;
+          const rk = key(op.collection, op.recordId);
+          const ids = state.opsByRecord.get(rk) ?? new Set<string>();
+          if (v === DELETED) ids.delete(k);
+          else ids.add(k);
+          if (ids.size) state.opsByRecord.set(rk, ids);
+          else state.opsByRecord.delete(rk);
+        }
         for (const t of TABLES) {
           const rows = (state[t] as Table<unknown>).rows;
           for (const [k, v] of overlay[t]) {

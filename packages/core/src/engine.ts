@@ -9,7 +9,7 @@ import { createHlcClock, decodeHlc, type HlcClock } from './hlc.js';
 import { applyOp, compact } from './ops.js';
 import { defaultTimers, silentLogger, type Logger, type TimerHandle, type Timers } from './platform.js';
 import { resolveRandom, type RandomBytes } from './random.js';
-import type { ConflictRow, OpRow, StorageAdapter, StorageTx } from './storage.js';
+import type { ConflictRow, OpRow, PageOptions, RecordRow, ShadowRow, StorageAdapter, StorageTx } from './storage.js';
 import type { Transport } from './transport.js';
 import {
   MAX_PULL_LIMIT,
@@ -25,13 +25,26 @@ import {
   type SyncRecord,
 } from './types.js';
 import { uuidv7 } from './uuid.js';
-import { checkFields, isCollectionName, isId, jsonEqual } from './validate.js';
+import { checkFields, hasOwn, isCollectionName, isId, jsonEqual } from './validate.js';
 import { compareVersion, isVersion } from './version.js';
 
 export interface CollectionConfig {
   /** Whether bindings such as @syncline/redux keep this collection in memory. Default true. */
   mirror?: boolean;
+  /** ID for a new record that has none. Default: UUIDv7. Must be unique across all devices. */
+  generateId?: () => string;
+  /**
+   * Check a local `put` or `patch` before it is stored. Return a message to refuse it (the call
+   * rejects with INVALID), or null. The server must still do its own validation.
+   */
+  validate?: (write: { kind: 'put' | 'patch'; id: string; fields: Fields }) => string | null;
 }
+
+/** One change in a `batch()`. */
+export type Write =
+  | { kind: 'put'; collection: string; record: Partial<SyncRecord> & Fields }
+  | { kind: 'patch'; collection: string; id: string; fields: Fields }
+  | { kind: 'delete'; collection: string; id: string };
 
 export interface SyncEngineOptions {
   storage: StorageAdapter;
@@ -131,9 +144,17 @@ export interface SyncEngine {
   patch(collection: string, id: string, fields: Fields): Promise<SyncRecord>;
   /** Delete a record. Resolves true once durable, or false if the record did not exist locally (nothing to do). */
   remove(collection: string, id: string): Promise<boolean>;
+  /**
+   * Make several changes in one local transaction: all are stored, or none. Much faster than
+   * separate calls for imports. Resolves with each record, or null for deletes. The server still
+   * answers each change on its own, so it may accept some and reject others.
+   */
+  batch(writes: Write[]): Promise<(SyncRecord | null)[]>;
 
   get(collection: string, id: string): Promise<SyncRecord | null>;
   getAll(collection: string): Promise<SyncRecord[]>;
+  /** One page of records in id order, for collections too large to load whole. */
+  list(collection: string, page?: PageOptions): Promise<SyncRecord[]>;
   pendingCount(): Promise<number>;
   conflicts(): Promise<ConflictRow[]>;
   dismissConflict(id: string): Promise<void>;
@@ -151,6 +172,9 @@ export interface SyncEngine {
 }
 
 // ---------------------------------------------------------------------------------------------
+
+/** What rebasing one record needs from a transaction. */
+type RowTx = Pick<StorageTx, 'getRecord' | 'putRecord' | 'deleteRecord' | 'getShadow' | 'putShadow' | 'deleteShadow' | 'listRecordOps'>;
 
 const toRecord = (id: string, fields: Fields): SyncRecord => ({ ...fields, id });
 const stripSent = ({ sent: _sent, ...op }: OpRow): Op => op;
@@ -291,7 +315,18 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     return result;
   }
 
-  async function setView(tx: StorageTx, changes: Changes, collection: string, id: string, fields: Fields | null, version: string | null) {
+  /** Visit every record of a collection, a page at a time, so memory use stays flat. */
+  async function eachRecord(tx: StorageTx, collection: string, fn: (row: RecordRow) => Promise<void>) {
+    let page: PageOptions = { limit: 500 };
+    for (;;) {
+      const rows = await tx.listRecords(collection, page);
+      for (const row of rows) await fn(row);
+      if (rows.length < 500) return;
+      page = { limit: 500, after: (rows[rows.length - 1] as RecordRow).id };
+    }
+  }
+
+  async function setView(tx: RowTx, changes: Changes, collection: string, id: string, fields: Fields | null, version: string | null) {
     const old = await tx.getRecord(collection, id);
     if (fields === null) {
       if (old) {
@@ -305,7 +340,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   }
 
   /** Recompute a record's view from its shadow and pending ops. Drops the shadow when no ops remain. */
-  async function rebase(tx: StorageTx, changes: Changes, collection: string, id: string): Promise<Fields | null> {
+  async function rebase(tx: RowTx, changes: Changes, collection: string, id: string): Promise<Fields | null> {
     const shadow = await tx.getShadow(collection, id);
     if (!shadow) {
       const view = await tx.getRecord(collection, id);
@@ -321,48 +356,79 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
 
   // --- Writes ----------------------------------------------------------------------------------
 
-  async function mutate(kind: OpKind, collection: string, id: string, fields?: Fields): Promise<{ fields: Fields | null; wrote: boolean }> {
-    ensureOpen();
-    if (!collections[collection]) throw syncError('INVALID', `syncline: unknown collection "${collection}"`);
-    if (!isId(id)) throw syncError('INVALID', 'syncline: record id must be a string of 1-128 characters');
-    if (fields !== undefined) {
-      const problem = checkFields(fields);
-      if (problem) throw syncError('INVALID', `syncline: ${problem}`);
+  interface Prepared {
+    kind: OpKind;
+    collection: string;
+    id: string;
+    fields?: Fields;
+  }
+
+  /** Check a write before opening a transaction, and give a new record its ID. */
+  function prepare(w: Write): Prepared {
+    const config = hasOwn(collections, w.collection) ? collections[w.collection] : undefined;
+    if (!config) throw syncError('INVALID', `syncline: unknown collection "${w.collection}"`);
+    let id: unknown;
+    let fields: Fields | undefined;
+    if (w.kind === 'put') {
+      const { id: given, ...rest } = w.record;
+      id = given !== undefined ? given : config.generateId ? config.generateId() : uuidv7(wallClock(), random);
+      fields = rest as Fields;
+    } else {
+      id = w.id;
+      if (w.kind === 'patch') fields = w.fields;
     }
-    const result = await withTx('local', async (tx, changes) => {
-      const view = await tx.getRecord(collection, id);
-      if (!view && kind === 'patch') throw syncError('NOT_FOUND', `syncline: no record "${id}" in "${collection}"`);
-      if (!view && kind === 'delete') return { fields: null, wrote: false };
+    if (!isId(id)) throw syncError('INVALID', 'syncline: record id must be a string of 1-128 characters');
+    if (w.kind === 'delete') return { kind: w.kind, collection: w.collection, id };
+    const problem = checkFields(fields) ?? (config.validate ? config.validate({ kind: w.kind, id, fields: fields as Fields }) : null);
+    if (problem) throw syncError('INVALID', `syncline: ${problem}`);
+    return { kind: w.kind, collection: w.collection, id, fields: fields as Fields };
+  }
 
-      let shadow = await tx.getShadow(collection, id);
-      if (!shadow) {
-        shadow = view ? { id, fields: view.fields, version: view.version } : { id, fields: null, version: null };
-        await tx.putShadow(collection, shadow);
+  async function writeOne(tx: StorageTx, changes: Changes, w: Prepared): Promise<{ fields: Fields | null; wrote: boolean }> {
+    const { kind, collection, id, fields } = w;
+    const view = await tx.getRecord(collection, id);
+    if (!view && kind === 'patch') throw syncError('NOT_FOUND', `syncline: no record "${id}" in "${collection}"`);
+    if (!view && kind === 'delete') return { fields: null, wrote: false };
+
+    let shadow = await tx.getShadow(collection, id);
+    if (!shadow) {
+      shadow = view ? { id, fields: view.fields, version: view.version } : { id, fields: null, version: null };
+      await tx.putShadow(collection, shadow);
+    }
+    const op: Op = {
+      opId: uuidv7(wallClock(), random),
+      clientId,
+      seq: ++seq,
+      collection,
+      recordId: id,
+      kind,
+      ...(fields !== undefined ? { fields } : {}),
+      baseVersion: shadow.version,
+      hlc: clock.now(),
+    };
+    const ops = await tx.listRecordOps(collection, id);
+    const last = ops[ops.length - 1];
+    const merged = last && !last.sent ? compact(last, op, ops.length === 1) : ({ action: 'append' } as const);
+    if (merged.action === 'replace') await tx.putOp({ ...merged.op, sent: false });
+    else if (merged.action === 'drop') await tx.deleteOp((last as OpRow).opId);
+    else await tx.putOp({ ...op, sent: false });
+    return { fields: await rebase(tx, changes, collection, id), wrote: true };
+  }
+
+  async function write(writes: Write[]): Promise<{ id: string; fields: Fields | null; wrote: boolean }[]> {
+    ensureOpen();
+    const prepared = writes.map(prepare);
+    const results = await withTx('local', async (tx, changes) => {
+      const out: { id: string; fields: Fields | null; wrote: boolean }[] = [];
+      for (const w of prepared) out.push({ id: w.id, ...(await writeOne(tx, changes, w)) });
+      if (out.some((r) => r.wrote)) {
+        await tx.setMeta('seq', String(seq));
+        await tx.setMeta('hlc', clock.last() as string);
       }
-      const op: Op = {
-        opId: uuidv7(wallClock(), random),
-        clientId,
-        seq: ++seq,
-        collection,
-        recordId: id,
-        kind,
-        ...(fields !== undefined ? { fields } : {}),
-        baseVersion: shadow.version,
-        hlc: clock.now(),
-      };
-      const ops = await tx.listRecordOps(collection, id);
-      const last = ops[ops.length - 1];
-      const merged = last && !last.sent ? compact(last, op, ops.length === 1) : ({ action: 'append' } as const);
-      if (merged.action === 'replace') await tx.putOp({ ...merged.op, sent: false });
-      else if (merged.action === 'drop') await tx.deleteOp((last as OpRow).opId);
-      else await tx.putOp({ ...op, sent: false });
-
-      await tx.setMeta('seq', String(seq));
-      await tx.setMeta('hlc', clock.last() as string);
-      return { fields: await rebase(tx, changes, collection, id), wrote: true };
+      return out;
     });
-    if (result.wrote) scheduleSync(debounceMs);
-    return result;
+    if (results.some((r) => r.wrote)) scheduleSync(debounceMs);
+    return results;
   }
 
   // --- Push ------------------------------------------------------------------------------------
@@ -423,7 +489,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
 
   // --- Pull ------------------------------------------------------------------------------------
 
-  async function applyChange(tx: StorageTx, changes: Changes, ch: Change) {
+  async function applyChange(tx: RowTx, changes: Changes, ch: Change) {
     const fields = ch.deleted ? null : (ch.fields as Fields);
     const shadow = await tx.getShadow(ch.collection, ch.id);
     if (shadow) {
@@ -437,6 +503,40 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     if (!view || compareVersion(ch.version, view.version) >= 0) await setView(tx, changes, ch.collection, ch.id, fields, ch.version);
   }
 
+  /**
+   * Read a page's records and shadows with one query per collection, and answer getRecord and
+   * getShadow from that. On a phone every storage call crosses into native code, so two calls per
+   * record would dominate a large first sync.
+   */
+  async function prefetch(tx: StorageTx, page: Change[]): Promise<RowTx> {
+    const ids = new Map<string, string[]>();
+    for (const ch of page) {
+      const list = ids.get(ch.collection);
+      if (list) list.push(ch.id);
+      else ids.set(ch.collection, [ch.id]);
+    }
+    const key = (c: string, id: string) => `${c}\u0000${id}`;
+    const records = new Map<string, RecordRow | null>();
+    const shadows = new Map<string, ShadowRow | null>();
+    for (const [c, list] of ids) {
+      for (const id of list) {
+        records.set(key(c, id), null);
+        shadows.set(key(c, id), null);
+      }
+      for (const r of await tx.getRecords(c, list)) records.set(key(c, r.id), r);
+      for (const r of await tx.getShadows(c, list)) shadows.set(key(c, r.id), r);
+    }
+    return {
+      listRecordOps: (c, id) => tx.listRecordOps(c, id),
+      getRecord: async (c, id) => records.get(key(c, id)) ?? (records.has(key(c, id)) ? null : tx.getRecord(c, id)),
+      putRecord: async (c, row) => (records.set(key(c, row.id), row), tx.putRecord(c, row)),
+      deleteRecord: async (c, id) => (records.set(key(c, id), null), tx.deleteRecord(c, id)),
+      getShadow: async (c, id) => shadows.get(key(c, id)) ?? (shadows.has(key(c, id)) ? null : tx.getShadow(c, id)),
+      putShadow: async (c, row) => (shadows.set(key(c, row.id), row), tx.putShadow(c, row)),
+      deleteShadow: async (c, id) => (shadows.set(key(c, id), null), tx.deleteShadow(c, id)),
+    };
+  }
+
   /** End of a snapshot: anything local the snapshot did not mention no longer exists (spec §7.3). */
   async function finishSnapshot(tx: StorageTx, changes: Changes, seen: Map<string, Set<string>>) {
     for (const collection of Object.keys(collections)) {
@@ -447,9 +547,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         await tx.putShadow(collection, { id, fields: null, version: null });
         await rebase(tx, changes, collection, id);
       }
-      for (const row of await tx.listRecords(collection)) {
+      await eachRecord(tx, collection, async (row) => {
         if (!ids.has(row.id) && !pending.has(row.id)) await setView(tx, changes, collection, row.id, null, null);
-      }
+      });
     }
   }
 
@@ -459,7 +559,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     let seen = new Map<string, Set<string>>();
     let pageCursor = cursor;
     let resets = 0;
-    for (let page = 0; page < 1000; page++) {
+    // No limit on pages: a first sync may be millions of records. It ends because every page must
+    // move the cursor.
+    for (;;) {
+      if (closed) throw syncError('CLOSED', 'syncline: engine is closed');
       let response: PullResponse;
       try {
         response = checkPullResponse(await transport.pull({ protocol: PROTOCOL_VERSION, schemaVersion: options.schemaVersion, clientId, cursor: pageCursor, limit: pullLimit }));
@@ -478,15 +581,18 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       }
       if (decodeHlc(response.serverHlc)) clock.receive(response.serverHlc);
       const finished = !response.hasMore;
+      if (!finished && response.cursor === pageCursor) throw badResponse('hasMore without a new cursor');
+      // spec §7.2: ignore unknown collections
+      const known = response.changes.filter((ch) => hasOwn(collections, ch.collection));
       await withTx('remote', async (tx, changes) => {
-        for (const ch of response.changes) {
-          if (!collections[ch.collection]) continue; // spec §7.2: ignore unknown collections
+        const rows = await prefetch(tx, known);
+        for (const ch of known) {
           if (snapshot) {
             let s = seen.get(ch.collection);
             if (!s) seen.set(ch.collection, (s = new Set()));
             s.add(ch.id);
           }
-          await applyChange(tx, changes, ch);
+          await applyChange(rows, changes, ch);
         }
         if (snapshot && finished) await finishSnapshot(tx, changes, seen);
         // A snapshot's cursor is saved only when it ends, so a crash restarts it from null.
@@ -499,7 +605,6 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       if (!snapshot || finished) cursor = pageCursor;
       if (finished) return pulled;
     }
-    return pulled;
   }
 
   // --- Cycle and scheduling ------------------------------------------------------------------
@@ -641,20 +746,22 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     },
 
     async put(collection, record) {
-      const { id: given, ...fields } = record;
-      const id = given === undefined ? uuidv7(wallClock(), random) : given;
-      if (typeof id !== 'string') throw syncError('INVALID', 'syncline: record id must be a string');
-      const result = await mutate('put', collection, id, fields as Fields);
-      return toRecord(id, result.fields as Fields);
+      const [r] = await write([{ kind: 'put', collection, record }]);
+      return toRecord((r as { id: string }).id, (r as { fields: Fields }).fields);
     },
 
     async patch(collection, id, fields) {
-      const result = await mutate('patch', collection, id, fields);
-      return toRecord(id, result.fields as Fields);
+      const [r] = await write([{ kind: 'patch', collection, id, fields }]);
+      return toRecord(id, (r as { fields: Fields }).fields);
     },
 
     async remove(collection, id) {
-      return (await mutate('delete', collection, id)).wrote;
+      const [r] = await write([{ kind: 'delete', collection, id }]);
+      return (r as { wrote: boolean }).wrote;
+    },
+
+    async batch(writes) {
+      return (await write(writes)).map((r) => (r.fields ? toRecord(r.id, r.fields) : null));
     },
 
     async get(collection, id) {
@@ -666,6 +773,12 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     async getAll(collection) {
       ensureOpen();
       const rows = await storage.transaction((tx) => tx.listRecords(collection));
+      return rows.map((r) => toRecord(r.id, r.fields));
+    },
+
+    async list(collection, page) {
+      ensureOpen();
+      const rows = await storage.transaction((tx) => tx.listRecords(collection, page));
       return rows.map((r) => toRecord(r.id, r.fields));
     },
 
@@ -699,7 +812,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       if (current) await current;
       await withTx('local', async (tx, changes) => {
         for (const collection of Object.keys(collections)) {
-          for (const row of await tx.listRecords(collection)) changes.remove(collection, row.id);
+          await eachRecord(tx, collection, async (row) => changes.remove(collection, row.id));
         }
         await tx.clear();
         clientId = uuidv7(wallClock(), random);

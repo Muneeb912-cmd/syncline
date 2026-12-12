@@ -164,6 +164,8 @@ export interface SyncEngine {
      * answers each change on its own, so it may accept some and reject others.
      */
     batch(writes: Write[]): Promise<(SyncRecord | null)[]>;
+    /** A new ID for a record, as `put` would generate it. For code that needs the ID before the write. */
+    createId(collection: string): string;
     get(collection: string, id: string): Promise<SyncRecord | null>;
     getAll(collection: string): Promise<SyncRecord[]>;
     /** One page of records in id order, for collections too large to load whole. */

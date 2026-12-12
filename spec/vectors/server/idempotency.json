@@ -1,0 +1,410 @@
+{
+  "spec": "spec/PROTOCOL.md",
+  "format": "spec/vectors/README.md",
+  "scenarios": [
+    {
+      "name": "a repeated push is a duplicate",
+      "description": "Sending the same op again does not apply it again (spec \u00a75.2).",
+      "config": {
+        "collections": {
+          "todos": {}
+        },
+        "now": 1733900000000
+      },
+      "steps": [
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-1",
+                  "clientId": "A",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "n": 1
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000000:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-1",
+                  "status": "applied",
+                  "version": {
+                    "$capture": "v1"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-1",
+                  "clientId": "A",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "n": 1
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000000:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-1",
+                  "status": "duplicate",
+                  "version": {
+                    "$same": "v1"
+                  },
+                  "deleted": false,
+                  "fields": {
+                    "n": 1
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a duplicate does not overwrite later writes",
+      "description": "Under server-order, re-applying a retried op would let a stale value win. The server must answer duplicate and keep the newer value.",
+      "config": {
+        "collections": {
+          "todos": {
+            "conflict": "server-order"
+          }
+        },
+        "now": 1733900000000
+      },
+      "steps": [
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-1",
+                  "clientId": "A",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "patch",
+                  "fields": {
+                    "a": "old"
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000000:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-1",
+                  "status": "merged"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-2",
+                  "clientId": "A",
+                  "seq": 2,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "a": "A1"
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000001:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-2",
+                  "status": "applied"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "ops": [
+                {
+                  "opId": "B-1",
+                  "clientId": "B",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "patch",
+                  "fields": {
+                    "a": "B1"
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000002:00000:B"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "B-1",
+                  "status": "applied",
+                  "fields": {
+                    "a": "B1"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-2",
+                  "clientId": "A",
+                  "seq": 2,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "a": "A1"
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000001:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-2",
+                  "status": "duplicate",
+                  "fields": {
+                    "a": "B1"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "seq gaps are allowed; a lower seq is a duplicate",
+      "description": "Clients may compact ops, leaving gaps. Any op whose seq is not above the highest processed seq is a duplicate, even with a new opId.",
+      "config": {
+        "collections": {
+          "todos": {}
+        },
+        "now": 1733900000000
+      },
+      "steps": [
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-1",
+                  "clientId": "A",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "n": 1
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000000:00000:A"
+                },
+                {
+                  "opId": "A-5",
+                  "clientId": "A",
+                  "seq": 5,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "patch",
+                  "fields": {
+                    "n": 5
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000001:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-1",
+                  "status": "applied"
+                },
+                {
+                  "opId": "A-5",
+                  "status": "applied",
+                  "fields": {
+                    "n": 5
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-3-new",
+                  "clientId": "A",
+                  "seq": 3,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "patch",
+                  "fields": {
+                    "n": 3
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000002:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-3-new",
+                  "status": "duplicate",
+                  "fields": {
+                    "n": 5
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-6",
+                  "clientId": "A",
+                  "seq": 6,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "patch",
+                  "fields": {
+                    "n": 6
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000003:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-6",
+                  "status": "applied",
+                  "fields": {
+                    "n": 6
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -2,7 +2,7 @@
 
 Offline-first data sync for React Native and the web. It works with any backend, has **no runtime dependencies** and connects directly to **Redux Toolkit**.
 
-> **Status: design phase.** No code has been published yet. The full engineering plan (research, architecture, protocol, decisions, phases) is in [docs/ENGINEERING.md](docs/ENGINEERING.md).
+> **Status: in development, nothing published yet.** The protocol ([spec/PROTOCOL.md](spec/PROTOCOL.md)), the core engine and an in-memory reference server exist. The Redux binding and the persistent storage adapters do not yet. The plan is in [docs/ENGINEERING.md](docs/ENGINEERING.md).
 
 ## What it will do
 
@@ -21,6 +21,7 @@ git clone --recurse-submodules https://github.com/Muneeb912-cmd/syncline.git
 cd syncline
 npm ci
 npm run verify   # build, test, typecheck, dependency guard, size budgets, API reports
+npm run simulate -- --seeds 1000   # longer run of the deterministic sync simulation
 ```
 
 Design decisions are recorded in [docs/adr/](docs/adr/README.md).

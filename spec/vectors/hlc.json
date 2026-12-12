@@ -1,0 +1,61 @@
+{
+  "spec": "spec/PROTOCOL.md §3",
+  "encode": [
+    { "physical": 0, "counter": 0, "node": "a", "encoded": "000000000000000:00000:a" },
+    { "physical": 1733900000000, "counter": 3, "node": "client-1", "encoded": "001733900000000:00003:client-1" },
+    { "physical": 999999999999999, "counter": 99999, "node": "server", "encoded": "999999999999999:99999:server" }
+  ],
+  "invalid": ["", "1733900000000:00000:a", "001733900000000:0000:a", "001733900000000:00000:", "x01733900000000:00000:a"],
+  "sorted": [
+    "001733900000000:00000:B",
+    "001733900000000:00001:A",
+    "001733900000000:00001:B",
+    "001733900000001:00000:A",
+    "011733900000000:00000:A"
+  ],
+  "clocks": [
+    {
+      "name": "now() follows the wall clock and never goes backwards",
+      "node": "n",
+      "steps": [
+        { "wall": 1000, "now": "000000000001000:00000:n" },
+        { "wall": 1000, "now": "000000000001000:00001:n" },
+        { "wall": 999, "now": "000000000001000:00002:n" },
+        { "wall": 2000, "now": "000000000002000:00000:n" }
+      ]
+    },
+    {
+      "name": "receive() jumps ahead to a remote clock",
+      "node": "n",
+      "last": "000000000001000:00000:n",
+      "steps": [
+        { "wall": 1000, "receive": "000000000005000:00007:x", "last": "000000000005000:00008:n" },
+        { "wall": 1000, "now": "000000000005000:00009:n" }
+      ]
+    },
+    {
+      "name": "receive() with equal physical times takes the larger counter plus one",
+      "node": "n",
+      "last": "000000000001000:00003:n",
+      "steps": [{ "wall": 1000, "receive": "000000000001000:00005:x", "last": "000000000001000:00006:n" }]
+    },
+    {
+      "name": "receive() of an older remote time still advances the counter",
+      "node": "n",
+      "last": "000000000002000:00001:n",
+      "steps": [{ "wall": 1500, "receive": "000000000001000:00009:x", "last": "000000000002000:00002:n" }]
+    },
+    {
+      "name": "receive() when the wall clock is ahead of both",
+      "node": "n",
+      "last": "000000000001000:00004:n",
+      "steps": [{ "wall": 3000, "receive": "000000000002000:00009:x", "last": "000000000003000:00000:n" }]
+    },
+    {
+      "name": "counter overflow moves physical time forward by 1 ms",
+      "node": "n",
+      "last": "000000000001000:99999:n",
+      "steps": [{ "wall": 1000, "now": "000000000001001:00000:n" }]
+    }
+  ]
+}

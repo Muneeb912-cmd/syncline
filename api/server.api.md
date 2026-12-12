@@ -7,4 +7,71 @@
 ```ts
 /** Package version. Kept in sync with package.json by the release script and checked by the test suite. */
 export declare const VERSION = "0.0.0";
+export { createSyncServer } from './server.js';
+export type { HttpResult, RequestContext, ServerCollectionConfig, StoredRecord, SyncServer, SyncServerOptions } from './server.js';
+```
+
+### server.d.ts
+
+```ts
+import type { ConflictPolicy, Fields, Op } from '@syncline/core';
+export interface ServerCollectionConfig {
+    /** Default `lww-field`. */
+    conflict?: ConflictPolicy;
+    /** Let a newer `patch` bring back a deleted record (spec §6.1). Default false. */
+    resurrectOnUpdate?: boolean;
+}
+/** Who is making the request. Authentication happens before the server is called. */
+export interface RequestContext {
+    userId: string;
+}
+/** A record as the server stores it. */
+export interface StoredRecord {
+    collection: string;
+    id: string;
+    fields: Fields;
+    deleted: boolean;
+    version: number;
+    /** HLC of the last write to each field, including removed fields. */
+    fieldHlc: {
+        [field: string]: string;
+    };
+    deleteHlc: string | null;
+    /** Client whose operation last changed the record. */
+    lastClientId: string;
+    /** Wall-clock milliseconds of the delete, for tombstone retention. */
+    deletedAt: number | null;
+}
+export interface SyncServerOptions {
+    collections: {
+        [name: string]: ServerCollectionConfig;
+    };
+    /** Wall clock in milliseconds. Default Date.now. */
+    now?: () => number;
+    /** Default 1 hour (spec §3.3). */
+    maxClockDriftMs?: number;
+    /** Default 30 days (spec §8). */
+    tombstoneRetentionMs?: number;
+    /** Requests with a lower schemaVersion get 426 UPGRADE_REQUIRED. Default 1. */
+    minSchemaVersion?: number;
+    /** May this user apply this op? `current` is null if the record has never existed. Default: yes. */
+    authorize?: (ctx: RequestContext, op: Op, current: Readonly<StoredRecord> | null) => boolean;
+    /** May this user read this record? Applied on pull. Default: yes. */
+    canRead?: (ctx: RequestContext, record: Readonly<StoredRecord>) => boolean;
+    /** App validation for put and patch. Return a message to reject the op, or null. */
+    validate?: (op: Op) => string | null;
+}
+export interface HttpResult {
+    status: number;
+    body: unknown;
+}
+export interface SyncServer {
+    push(body: unknown, ctx: RequestContext): Promise<HttpResult>;
+    pull(body: unknown, ctx: RequestContext): Promise<HttpResult>;
+    /** Remove tombstones older than the retention window. Returns how many were removed. */
+    pruneTombstones(): number;
+    /** Every stored record, including tombstones, in version order. For tests and inspection. */
+    records(): StoredRecord[];
+}
+export declare function createSyncServer(options: SyncServerOptions): SyncServer;
 ```

@@ -1,0 +1,317 @@
+{
+  "spec": "spec/PROTOCOL.md",
+  "format": "spec/vectors/README.md",
+  "scenarios": [
+    {
+      "name": "pages follow version order and resume from the cursor",
+      "description": "",
+      "config": {
+        "collections": {
+          "todos": {}
+        },
+        "now": 1733900000000
+      },
+      "steps": [
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-1",
+                  "clientId": "A",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "n": 1
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000001:00000:A"
+                },
+                {
+                  "opId": "A-2",
+                  "clientId": "A",
+                  "seq": 2,
+                  "collection": "todos",
+                  "recordId": "r2",
+                  "kind": "put",
+                  "fields": {
+                    "n": 2
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000002:00000:A"
+                },
+                {
+                  "opId": "A-3",
+                  "clientId": "A",
+                  "seq": 3,
+                  "collection": "todos",
+                  "recordId": "r3",
+                  "kind": "put",
+                  "fields": {
+                    "n": 3
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000003:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-1",
+                  "status": "applied"
+                },
+                {
+                  "opId": "A-2",
+                  "status": "applied"
+                },
+                {
+                  "opId": "A-3",
+                  "status": "applied"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "pull": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "cursor": null,
+              "limit": 2
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "changes": [
+                {
+                  "id": "r1"
+                },
+                {
+                  "id": "r2"
+                }
+              ],
+              "cursor": {
+                "$capture": "c1"
+              },
+              "hasMore": true
+            }
+          }
+        },
+        {
+          "pull": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "cursor": {
+                "$ref": "c1"
+              },
+              "limit": 2
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "changes": [
+                {
+                  "id": "r3"
+                }
+              ],
+              "cursor": {
+                "$capture": "c2"
+              },
+              "hasMore": false
+            }
+          }
+        },
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-4",
+                  "clientId": "A",
+                  "seq": 4,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "patch",
+                  "fields": {
+                    "n": 10
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000010:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-4",
+                  "status": "applied"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "pull": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "cursor": {
+                "$ref": "c2"
+              },
+              "limit": 2
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "changes": [
+                {
+                  "id": "r1",
+                  "fields": {
+                    "n": 10
+                  }
+                }
+              ],
+              "hasMore": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "each record appears once, in its current state",
+      "description": "Several writes to one record between pulls produce one change.",
+      "config": {
+        "collections": {
+          "todos": {}
+        },
+        "now": 1733900000000
+      },
+      "steps": [
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-1",
+                  "clientId": "A",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "n": 1
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000000:00000:A"
+                },
+                {
+                  "opId": "A-2",
+                  "clientId": "A",
+                  "seq": 2,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "patch",
+                  "fields": {
+                    "n": 2
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000001:00000:A"
+                },
+                {
+                  "opId": "A-3",
+                  "clientId": "A",
+                  "seq": 3,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "patch",
+                  "fields": {
+                    "n": 3
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000002:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-1",
+                  "status": "applied"
+                },
+                {
+                  "opId": "A-2",
+                  "status": "applied"
+                },
+                {
+                  "opId": "A-3",
+                  "status": "applied"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "pull": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "cursor": null,
+              "limit": 1000
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "changes": [
+                {
+                  "id": "r1",
+                  "fields": {
+                    "n": 3
+                  }
+                }
+              ],
+              "hasMore": false
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

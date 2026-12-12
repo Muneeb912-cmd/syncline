@@ -1,0 +1,458 @@
+{
+  "spec": "spec/PROTOCOL.md",
+  "format": "spec/vectors/README.md",
+  "scenarios": [
+    {
+      "name": "delete wins over a later patch",
+      "description": "A patch on a deleted record is ignored (merged) even if its HLC is newer.",
+      "config": {
+        "collections": {
+          "todos": {}
+        },
+        "now": 1733900000000
+      },
+      "steps": [
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-1",
+                  "clientId": "A",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "a": 1
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000000:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-1",
+                  "status": "applied"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-2",
+                  "clientId": "A",
+                  "seq": 2,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "delete",
+                  "baseVersion": null,
+                  "hlc": "001733900000010:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-2",
+                  "status": "applied",
+                  "deleted": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "ops": [
+                {
+                  "opId": "B-1",
+                  "clientId": "B",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "patch",
+                  "fields": {
+                    "a": 2
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000020:00000:B"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "B-1",
+                  "status": "merged",
+                  "deleted": true
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a newer put brings a record back; an older one does not",
+      "description": "",
+      "config": {
+        "collections": {
+          "todos": {}
+        },
+        "now": 1733900000000
+      },
+      "steps": [
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-1",
+                  "clientId": "A",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "a": 1
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000000:00000:A"
+                },
+                {
+                  "opId": "A-2",
+                  "clientId": "A",
+                  "seq": 2,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "delete",
+                  "baseVersion": null,
+                  "hlc": "001733900000100:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-1",
+                  "status": "applied"
+                },
+                {
+                  "opId": "A-2",
+                  "status": "applied",
+                  "deleted": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "ops": [
+                {
+                  "opId": "B-1",
+                  "clientId": "B",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "a": "old"
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000050:00000:B"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "B-1",
+                  "status": "merged",
+                  "deleted": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "ops": [
+                {
+                  "opId": "B-2",
+                  "clientId": "B",
+                  "seq": 2,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "a": "new"
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000200:00000:B"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "B-2",
+                  "status": "applied",
+                  "deleted": false,
+                  "fields": {
+                    "a": "new"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "resurrectOnUpdate lets a newer patch bring a record back",
+      "description": "",
+      "config": {
+        "collections": {
+          "todos": {
+            "resurrectOnUpdate": true
+          }
+        },
+        "now": 1733900000000
+      },
+      "steps": [
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-1",
+                  "clientId": "A",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "a": 1
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000000:00000:A"
+                },
+                {
+                  "opId": "A-2",
+                  "clientId": "A",
+                  "seq": 2,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "delete",
+                  "baseVersion": null,
+                  "hlc": "001733900000100:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-1",
+                  "status": "applied"
+                },
+                {
+                  "opId": "A-2",
+                  "status": "applied"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "ops": [
+                {
+                  "opId": "B-1",
+                  "clientId": "B",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "patch",
+                  "fields": {
+                    "b": 2
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000200:00000:B"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "B-1",
+                  "status": "applied",
+                  "deleted": false,
+                  "fields": {
+                    "b": 2
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "delete of a record that never existed leaves a tombstone",
+      "description": "A delayed older put must not create the record afterwards.",
+      "config": {
+        "collections": {
+          "todos": {}
+        },
+        "now": 1733900000000
+      },
+      "steps": [
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-1",
+                  "clientId": "A",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "delete",
+                  "baseVersion": null,
+                  "hlc": "001733900000100:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "A-1",
+                  "status": "applied",
+                  "deleted": true,
+                  "version": {
+                    "$capture": "v1"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "ops": [
+                {
+                  "opId": "B-1",
+                  "clientId": "B",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "a": 1
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000050:00000:B"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "opId": "B-1",
+                  "status": "merged",
+                  "deleted": true,
+                  "version": {
+                    "$same": "v1"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

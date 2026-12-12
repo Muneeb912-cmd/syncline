@@ -19,7 +19,8 @@
     "check:api": "node scripts/check-api.mjs",
     "api:update": "node scripts/check-api.mjs --update",
     "check": "npm run typecheck && npm run check:packages && npm run check:size && npm run check:api",
-    "verify": "npm run build && npm test && npm run check"
+    "verify": "npm run build && npm test && npm run check",
+    "simulate": "node scripts/simulate.mjs"
   },
   "devDependencies": {
     "typescript": "7.0.2"

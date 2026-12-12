@@ -26,7 +26,7 @@ Each file holds `scenarios`. A scenario has a `config` and a list of `steps`, ru
 }
 ```
 
-- **`config`** configures the server: `collections` with their policies, the server's wall clock `now` in milliseconds, and optional `maxClockDriftMs`, `tombstoneRetentionMs` and `minSchemaVersion`. Defaults are those of the spec.
+- **`config`** configures the server: `collections` with their policies, the server's wall clock `now` in milliseconds, and optional `access`, `maxClockDriftMs`, `tombstoneRetentionMs` and `minSchemaVersion`. Defaults are those of the spec. `"access": "per-user"` means each user reads and changes only the records they created; without it, every user can read and change everything.
 - **`push` / `pull`** send `body` as the authenticated user `user`. `expect` is matched against `{ status, body }`.
 - **`advanceTime`** moves the server's clock forward. **`pruneTombstones`** asks the server to remove tombstones older than the retention window now.
 
@@ -44,4 +44,20 @@ Each file holds `scenarios`. A scenario has a `config` and a list of `steps`, ru
 | `{ "$newer": "name" }` | A version greater than the one captured as `name` (spec §2 comparison). |
 | `{ "$ref": "name" }` | In a request: replaced by the value captured as `name` before sending. |
 
-The reference runner is [`test/support/vectors.mjs`](../../test/support/vectors.mjs). Phase 2 adds a command that runs these scenarios against any server URL.
+## Testing your own server
+
+```bash
+npm run build
+npm run conformance                                        # the reference server, over HTTP
+npm run conformance -- --url http://localhost:3000/sync    # yours
+```
+
+Scenarios need a fresh server and control of its clock, so a server under test must offer a **control endpoint** next to the sync endpoint. Build it into test runs only: `reset` deletes all data.
+
+| Request | Body | Must do |
+|---|---|---|
+| `POST {url}/conformance/reset` | a scenario's `config` | Delete everything and apply the config |
+| `POST {url}/conformance/advance-time` | `{ "ms": 60000 }` | Move the server's clock forward |
+| `POST {url}/conformance/prune-tombstones` | `{}` | Remove expired tombstones now |
+
+Each answers with any 2xx status. Sync requests arrive with `Authorization: Bearer <user>`, where the token is the scenario's user name. From code, `runScenario` and `httpTarget` in `@syncline/server` do the same with other headers or without HTTP.

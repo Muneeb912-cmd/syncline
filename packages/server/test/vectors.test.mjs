@@ -1,21 +1,29 @@
-// The reference server must pass every conformance vector in spec/vectors/server/.
-import { test } from 'node:test';
+// The reference server must pass every conformance vector in spec/vectors/server/, with each
+// store, and over real HTTP.
+import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createSyncServer } from '@syncline/server';
-import { loadScenarios, runScenario } from '../../../test/support/vectors.mjs';
+import { httpTarget, memoryStore, runScenario, sqliteStore } from '@syncline/server';
+import { conformanceServer, openSqlite } from '../../../test/support/http-server.mjs';
+import { loadScenarios, scenarioServer } from '../../../test/support/vectors.mjs';
 
-for (const scenario of loadScenarios()) {
-  test(`vector ${scenario.file}: ${scenario.name}`, async () => {
-    const { now, ...config } = scenario.config;
-    let time = now;
-    const server = createSyncServer({ ...config, now: () => time });
-    const problems = await runScenario(scenario, {
-      call: (kind, user, body) => server[kind](body, { userId: user }),
-      advanceTime: (ms) => {
-        time += ms;
-      },
-      pruneTombstones: () => server.pruneTombstones(),
-    });
-    assert.deepEqual(problems, []);
+const Database = await openSqlite();
+const stores = { memory: memoryStore, ...(Database ? { sqlite: () => sqliteStore(new Database(':memory:')) } : {}) };
+const scenarios = loadScenarios();
+
+for (const [name, store] of Object.entries(stores)) {
+  describe(`vectors, ${name} store`, () => {
+    const target = scenarioServer({ store });
+    for (const s of scenarios) test(`${s.file}: ${s.name}`, async () => assert.equal(await runScenario(s, target), null));
   });
 }
+
+describe('vectors, over HTTP', () => {
+  let http;
+  let target;
+  before(async () => {
+    http = await conformanceServer({ store: stores.sqlite ?? stores.memory });
+    target = httpTarget({ url: http.url });
+  });
+  after(() => http.close());
+  for (const s of scenarios) test(`${s.file}: ${s.name}`, async () => assert.equal(await runScenario(s, target), null));
+});

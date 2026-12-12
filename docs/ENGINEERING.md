@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| **Status** | Phase 1 (protocol and core engine). |
+| **Status** | Phase 2 (reference server and conformance). |
 | **Document owner** | Project maintainer |
 | **Last updated** | 2026-12-11 |
 | **Applies to** | `syncline` monorepo, all packages |
@@ -229,7 +229,7 @@ Each row has a full record in [`docs/adr/`](adr/README.md): D*n* is ADR *n*. A c
 - Each client's **highest processed `seq`**, for at least the retention window since its last push. This replaces a table of every processed op ID: because `seq` only increases, one number per client is enough to detect duplicates.
 - Which user each `clientId` belongs to.
 
-The reference server (`@syncline/server`, `createSyncServer`) implements all of this in memory. Phase 2 adds HTTP and `node:sqlite`, and a command that runs the vectors against any backend.
+The reference server (`@syncline/server`) implements all of this on a pluggable `ServerStore`, with in-memory and SQLite stores included, and adapters for Node and Fetch web servers. `npm run conformance -- --url <server>` runs the vectors against any backend.
 
 ## 8. Redux Toolkit integration
 
@@ -327,8 +327,8 @@ interface StorageAdapter {
   close(): Promise<void>;
 }
 interface StorageTx {
-  getRecord / listRecords / putRecord / deleteRecord     // the view the app reads
-  getShadow / listShadowIds / putShadow / deleteShadow   // confirmed copies of records with pending ops
+  getRecord / getRecords / listRecords(page) / putRecord / deleteRecord      // the view the app reads
+  getShadow / getShadows / listShadowIds / putShadow / deleteShadow          // confirmed copies of records with pending ops
   listOps(limit?) / listRecordOps / putOp / deleteOp / countOps   // the outbox, in seq order
   listConflicts / putConflict / deleteConflict
   getMeta / setMeta                                       // client id, cursor, clock, seq
@@ -336,7 +336,7 @@ interface StorageTx {
 }
 ```
 
-Methods work on one row at a time. That keeps the engine simple; adapters that cross a bridge (the native SQLite module) can buffer writes and flush them at commit. The contract tests in [`test/support/storage-contract.mjs`](../test/support/storage-contract.mjs) run against every adapter, and Phase 4 publishes them for users' own adapters.
+Reads that grow with the data come in batches and pages (ADR 0021). Writes are one row at a time: adapters that cross a bridge (the native SQLite module) can buffer them and flush at commit. The contract tests in [`test/support/storage-contract.mjs`](../test/support/storage-contract.mjs) run against every adapter, and Phase 4 publishes them for users' own adapters.
 
 ### 9.2 Adapters
 
@@ -397,17 +397,44 @@ CI runs the native adapter's test suite on the oldest supported Android emulator
 
 ## 11. Future-proofing
 
-| Area | Built-in seam | What it allows later |
+**What an app can change today, without a fork:**
+
+| Area | Seam | Notes |
 |---|---|---|
-| Storage | `StorageAdapter` interface plus conformance suite | New engines (OPFS SQLite on web, new RN storage) without touching the core |
-| Transport | `Transport` interface (`pull`, `push`, optional `subscribe`) | WebSocket or SSE pokes, GraphQL, gRPC-web, binary codecs |
-| Conflicts | Per-collection `conflict` policy plus custom resolver hook | CRDT field types (text, counters, sets) as opt-in plugins |
-| Scope | Protocol reserves `scopes` on pull | Partial sync ("only this project's records"), similar to PowerSync buckets or Electric shapes |
+| Storage on the device | `StorageAdapter` | Contract tests in `test/support/storage-contract.mjs` |
+| Database on the server | `ServerStore` | `memoryStore`, `sqliteStore`, or your own. Contract tests in `test/support/store-contract.mjs` |
+| Backend | The protocol itself | Any language. Check it with `npm run conformance` |
+| Transport | `Transport` (`push`, `pull`) | `fetchTransport` is the default, with custom headers and `fetch` |
+| Web server | `createHttpHandler`, `createFetchHandler`, or call `push`/`pull` directly | Node, Express, Next.js, Workers and others |
+| Access | `partitions`, `authorize`, `canRead` | Per user, team or tenant. Async |
+| Conflicts | Five policies, or your own function per collection | Runs on the server, only for real conflicts |
+| Validation | `validate` on the server and per collection on the client | |
+| Record IDs | `generateId` per collection | UUIDv7 by default |
+| Changes made by the backend | `write()`, `onCommit` | Admin tools, jobs, notifications |
+| Timing | `debounceMs`, `pollIntervalMs`, `backoff`, `pushBatchSize`, `pullLimit`, `timers` | Or call `sync()` yourself |
+| Logging | `logger` on the client, `onError` on the server | The client is silent by default |
+
+**Planned. The design leaves room, but none of this exists yet:**
+
+| Area | Seam | What it will allow |
+|---|---|---|
+| Scope | Protocol reserves `scopes` on pull | The client chooses a part of what it may read ("only this project") |
+| Live updates | Optional poke channel, fed by `onCommit` | WebSocket or SSE signals that trigger a pull (Phase 6) |
+| Field types | Custom resolver per field | CRDT text, counters and sets as opt-in plugins |
 | Encryption | Storage wrapper `encrypted(adapter, keyProvider)` | Encryption at rest. End-to-end encryption, where the server stores ciphertext and conflict handling falls back to whole-record LWW. |
-| Attachments | Reserved `$blob` field type plus a separate upload queue | Offline photos and files without bloating the JSON outbox |
-| Background | Scheduler is injected | iOS BGTaskScheduler and Android WorkManager runners in a separate optional package |
-| Observability | `logger` and `onEvent` hooks, silent by default | Metrics, tracing and debugging panels in DevTools |
-| Spec | Versioned protocol document plus language-neutral JSON test vectors | Server SDKs in Go, Python, Kotlin and others, built and verified by the community |
+| Attachments | Separate upload queue | Offline photos and files without bloating the JSON outbox |
+| Background | Injected timers and `sync()` | iOS BGTaskScheduler and Android WorkManager runners in an optional package |
+
+### 11.1 How it scales
+
+`npm run bench` measures the first three rows. Run it after changing the engine or a store.
+
+| Cost | Grows with | Limit |
+|---|---|---|
+| A local write | Nothing: flat from 500 to 4,000 pending writes | Device storage |
+| A first sync | The records the user can read | No fixed limit. Ids are held in memory until it ends. |
+| A pull with no news | The number of partitions the user can read | — |
+| Pushes to one server store | All users' writes: one transaction at a time | The database's write speed. See ADR 0021 for the next step. |
 
 Rules that protect future work:
 

@@ -10,6 +10,11 @@ export const LIMITS = {
   depth: 32,
 } as const;
 
+/** Object.hasOwn, which ES2019 does not have. */
+export function hasOwn(object: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(object, key);
+}
+
 const COLLECTION = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 
 export function isCollectionName(value: unknown): value is string {
@@ -54,6 +59,7 @@ export function checkFields(fields: unknown): string | null {
   for (const key of Object.keys(fields)) {
     if (key.length === 0 || key.length > LIMITS.fieldKeyLength) return `field name "${key.slice(0, 32)}" must be 1-${LIMITS.fieldKeyLength} characters`;
     if (key === 'id') return 'fields must not contain "id"';
+    if (key === '__proto__') return 'fields must not contain "__proto__"';
     if (key.charAt(0) === '$') return `field name "${key}" is reserved (starts with "$")`;
     const p = checkJson(fields[key], 1, key);
     if (p) return p;
@@ -96,7 +102,7 @@ export function jsonEqual(a: unknown, b: unknown): boolean {
   const bk = Object.keys(b as object);
   if (ak.length !== bk.length) return false;
   for (const k of ak) {
-    if (!Object.prototype.hasOwnProperty.call(b, k)) return false;
+    if (!hasOwn(b as object, k)) return false;
     if (!jsonEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])) return false;
   }
   return true;

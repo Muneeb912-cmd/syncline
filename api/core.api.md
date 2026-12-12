@@ -33,13 +33,39 @@ import { type BackoffOptions } from './backoff.js';
 import { type SyncError, type SyncErrorCode } from './errors.js';
 import { type Logger, type Timers } from './platform.js';
 import { type RandomBytes } from './random.js';
-import type { ConflictRow, StorageAdapter } from './storage.js';
+import type { ConflictRow, PageOptions, StorageAdapter } from './storage.js';
 import type { Transport } from './transport.js';
 import { type Fields, type Op, type SyncRecord } from './types.js';
 export interface CollectionConfig {
     /** Whether bindings such as @syncline/redux keep this collection in memory. Default true. */
     mirror?: boolean;
+    /** ID for a new record that has none. Default: UUIDv7. Must be unique across all devices. */
+    generateId?: () => string;
+    /**
+     * Check a local `put` or `patch` before it is stored. Return a message to refuse it (the call
+     * rejects with INVALID), or null. The server must still do its own validation.
+     */
+    validate?: (write: {
+        kind: 'put' | 'patch';
+        id: string;
+        fields: Fields;
+    }) => string | null;
 }
+/** One change in a `batch()`. */
+export type Write = {
+    kind: 'put';
+    collection: string;
+    record: Partial<SyncRecord> & Fields;
+} | {
+    kind: 'patch';
+    collection: string;
+    id: string;
+    fields: Fields;
+} | {
+    kind: 'delete';
+    collection: string;
+    id: string;
+};
 export interface SyncEngineOptions {
     storage: StorageAdapter;
     transport: Transport;
@@ -132,8 +158,16 @@ export interface SyncEngine {
     patch(collection: string, id: string, fields: Fields): Promise<SyncRecord>;
     /** Delete a record. Resolves true once durable, or false if the record did not exist locally (nothing to do). */
     remove(collection: string, id: string): Promise<boolean>;
+    /**
+     * Make several changes in one local transaction: all are stored, or none. Much faster than
+     * separate calls for imports. Resolves with each record, or null for deletes. The server still
+     * answers each change on its own, so it may accept some and reject others.
+     */
+    batch(writes: Write[]): Promise<(SyncRecord | null)[]>;
     get(collection: string, id: string): Promise<SyncRecord | null>;
     getAll(collection: string): Promise<SyncRecord[]>;
+    /** One page of records in id order, for collections too large to load whole. */
+    list(collection: string, page?: PageOptions): Promise<SyncRecord[]>;
     pendingCount(): Promise<number>;
     conflicts(): Promise<ConflictRow[]>;
     dismissConflict(id: string): Promise<void>;
@@ -219,9 +253,9 @@ export declare function createHlcClock(options: HlcClockOptions): HlcClock;
 /** Package version. Kept in sync with package.json by the release script and checked by the test suite. */
 export declare const VERSION = "0.0.0";
 export { createSyncEngine } from './engine.js';
-export type { ChangeEvent, CollectionConfig, PauseReason, RejectedEvent, SyncEngine, SyncEngineOptions, SyncEvents, SyncResult, SyncStatus, } from './engine.js';
+export type { ChangeEvent, CollectionConfig, PauseReason, RejectedEvent, SyncEngine, SyncEngineOptions, SyncEvents, SyncResult, SyncStatus, Write, } from './engine.js';
 export { memoryStorage } from './storage.js';
-export type { ConflictRow, OpRow, RecordRow, ShadowRow, StorageAdapter, StorageTx } from './storage.js';
+export type { ConflictRow, OpRow, PageOptions, RecordRow, ShadowRow, StorageAdapter, StorageTx } from './storage.js';
 export { fetchTransport } from './transport.js';
 export type { FetchLike, FetchResponseLike, FetchTransportOptions, Transport } from './transport.js';
 export { isSyncError, syncError } from './errors.js';
@@ -343,12 +377,22 @@ export interface ConflictRow {
     /** Wall-clock milliseconds when the conflict was stored. */
     at: number;
 }
+/** A page of rows in id order. Pass the last id of one page as `after` to get the next. */
+export interface PageOptions {
+    after?: string;
+    limit?: number;
+}
 export interface StorageTx {
     getRecord(collection: string, id: string): Promise<RecordRow | null>;
-    listRecords(collection: string): Promise<RecordRow[]>;
+    /** The rows that exist among `ids`, in any order. One query: the engine reads a page at a time. */
+    getRecords(collection: string, ids: string[]): Promise<RecordRow[]>;
+    /** Rows in ascending id order (plain string comparison), after `page.after`, at most `page.limit`. */
+    listRecords(collection: string, page?: PageOptions): Promise<RecordRow[]>;
     putRecord(collection: string, row: RecordRow): Promise<void>;
     deleteRecord(collection: string, id: string): Promise<void>;
     getShadow(collection: string, id: string): Promise<ShadowRow | null>;
+    /** The shadows that exist among `ids`, in any order. */
+    getShadows(collection: string, ids: string[]): Promise<ShadowRow[]>;
     /** Ids of every record that has a shadow, in one collection. */
     listShadowIds(collection: string): Promise<string[]>;
     putShadow(collection: string, row: ShadowRow): Promise<void>;
@@ -529,6 +573,8 @@ export declare const LIMITS: {
     readonly fieldsBytes: number;
     readonly depth: 32;
 };
+/** Object.hasOwn, which ES2019 does not have. */
+export declare function hasOwn(object: object, key: string): boolean;
 export declare function isCollectionName(value: unknown): value is string;
 export declare function isId(value: unknown): value is string;
 /** Validate a record's fields. Returns a problem description, or null if valid. */

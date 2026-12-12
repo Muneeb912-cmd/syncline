@@ -14,10 +14,11 @@ export type {
   SyncEvents,
   SyncResult,
   SyncStatus,
+  Write,
 } from './engine.js';
 
 export { memoryStorage } from './storage.js';
-export type { ConflictRow, OpRow, RecordRow, ShadowRow, StorageAdapter, StorageTx } from './storage.js';
+export type { ConflictRow, OpRow, PageOptions, RecordRow, ShadowRow, StorageAdapter, StorageTx } from './storage.js';
 
 export { fetchTransport } from './transport.js';
 export type { FetchLike, FetchResponseLike, FetchTransportOptions, Transport } from './transport.js';

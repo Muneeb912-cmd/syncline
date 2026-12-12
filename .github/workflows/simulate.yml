@@ -31,3 +31,4 @@ jobs:
       - run: npm run simulate -- --seeds "${SEEDS}"
         env:
           SEEDS: ${{ github.event.inputs.seeds || '10000' }}
+      - run: npm run simulate -- --seeds 2000 --http --sqlite

@@ -10,7 +10,7 @@
 //   SIM_DEBUG=1          log each sync result in the heal phase
 //
 // After a chaotic phase the network heals and every client syncs until quiet. Then we check:
-// 1. Convergence: every client's records equal the server's live records.
+// 1. Convergence: every client's records equal the server's live records that its user may read.
 // 2. Empty outboxes and no paused engines.
 // 3. No lost writes: for every client and record, the latest acknowledged write reached the
 //    server (or was legitimately cancelled before it was ever sent; see checkDurability).
@@ -50,16 +50,31 @@ function prng(seed) {
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 /** Virtual time: a queue of tasks ordered by (time, insertion). */
-function createWorld() {
+function createWorld(inOrder) {
   const queue = [];
   let order = 0;
+  let external = 0;
+  /** Let promises settle, and wait for real I/O (HTTP) without moving virtual time. */
+  const settle = async () => {
+    await flush();
+    while (external > 0) await flush();
+  };
   const world = {
     time: T0,
+    /** Track a call that may do real I/O, so the schedule does not depend on how long it takes. */
+    async call(promise) {
+      external++;
+      try {
+        return await promise;
+      } finally {
+        external--;
+      }
+    },
     at(delay, fn) {
       queue.push({ t: world.time + Math.max(0, delay), o: order++, fn });
     },
     async step() {
-      await flush();
+      await settle();
       if (queue.length === 0) return false;
       let best = 0;
       for (let i = 1; i < queue.length; i++) {
@@ -70,12 +85,14 @@ function createWorld() {
       const task = queue.splice(best, 1)[0];
       world.time = Math.max(world.time, task.t);
       task.fn();
-      await flush();
+      await settle();
       return true;
     },
     async runUntil(t) {
+      if (inOrder) await settle();
       while (queue.some((q) => q.t <= t)) await world.step();
       world.time = Math.max(world.time, t);
+      if (inOrder) await settle();
     },
     /** Run tasks until `promise` settles. */
     async drive(promise, maxSteps = 100_000) {
@@ -97,22 +114,57 @@ function createWorld() {
 
 const STATUS_CODE = { 400: 'BAD_RESPONSE', 401: 'AUTH', 403: 'AUTH', 409: 'RESET_REQUIRED', 413: 'TOO_LARGE', 426: 'UPGRADE_REQUIRED' };
 
+/**
+ * Options besides `verbose`:
+ *   store()        makes the server's store (default: in memory)
+ *   connect(server) resolves { call(method, request, ctx), close() }, to put a real network
+ *                  between clients and server (default: direct calls)
+ *   inOrder        finish all work in progress before each new action
+ * The result has a `digest` of the server's final state. Normally actions race with work in
+ * progress, so the outcome depends on how many steps that work takes (always the same for the same
+ * code). With `inOrder` it does not, and the digest must be equal for every store and connection.
+ */
 export async function runSeed(seed, options = {}) {
   const verbose = options.verbose === true;
   const log = verbose ? (...a) => console.log(`[${((world.time - T0) / 1000).toFixed(1)}s]`, ...a) : () => {};
   const rng = prng(seed);
-  const world = createWorld();
+  const world = createWorld(options.inOrder === true);
   const policy = rng.pick(POLICIES);
   const nClients = rng.int(2, 4);
   const ids = Array.from({ length: rng.int(3, 7) }, (_, i) => `rec-${i}`);
   const faults = { on: true, dropRequest: 0.08, dropResponse: 0.08, duplicate: 0.05, serverError: 0.04 };
 
+  // Half the seeds split records into partitions, and users gain and lose access during the run.
+  // This has its own random source, so it does not change the rest of the schedule.
+  const accessRng = prng(seed ^ 0x5bd1e995);
+  const PARTITIONS = ['p0', 'p1', 'p2'];
+  const partitioned = accessRng.chance(0.5);
+  const userOf = (client) => (partitioned ? `u${client.index % 2}` : 'u');
+  const access = new Map(['u0', 'u1'].map((u) => [u, new Set(PARTITIONS.filter(() => accessRng.chance(0.7)))]));
+  const partitionOf = (id) => PARTITIONS[Number(id.slice(4)) % PARTITIONS.length];
+  const canSee = (user, id) => !partitioned || access.get(user).has(partitionOf(id));
+  function changeAccess() {
+    const user = accessRng.pick(['u0', 'u1']);
+    const p = accessRng.pick(PARTITIONS);
+    const set = access.get(user);
+    if (!set.delete(p)) set.add(p);
+    log(`${user} can now read ${Array.from(set).sort().join(', ') || 'nothing'}`);
+  }
+
+  // Some seeds use a custom resolver that gives every kind of answer.
+  const custom = accessRng.chance(0.2);
+  const resolver = async ({ op, current }) => ['apply', 'ignore', 'conflict', { fields: { ...current.fields, ...op.fields } }][op.seq % 4];
+
   const server = createSyncServer({
-    collections: { items: { conflict: policy }, notes: {} },
+    ...(options.store ? { store: options.store() } : {}),
+    ...(partitioned ? { partitions: { of: (_ctx, op) => partitionOf(op.recordId), readable: (ctx) => Array.from(access.get(ctx.userId)) } } : {}),
+    collections: { items: { conflict: custom ? resolver : policy }, notes: {} },
     now: () => world.time,
     tombstoneRetentionMs: 2 * MINUTE,
     maxClockDriftMs: 10 * MINUTE,
   });
+
+  const network = options.connect ? await options.connect(server) : { call: (method, request, ctx) => server[method](request, ctx), close: async () => {} };
 
   // What reached the server, for the durability check.
   const received = new Set();
@@ -136,7 +188,7 @@ export async function runSeed(seed, options = {}) {
           world.at(delay(), async () => {
             if (method === 'push') for (const op of request.ops) noteReceived(op);
             if (process.env.SIM_TRACE_REC && method === 'push') for (const op of request.ops) if (op.recordId === process.env.SIM_TRACE_REC) log(`  server got c${client.index} ${op.collection}/${op.recordId} ${op.kind} seq=${op.seq} ${JSON.stringify(op.fields || {})} base=${op.baseVersion}`);
-            const res = await server[method](JSON.parse(JSON.stringify(request)), { userId: 'u' });
+            const res = await world.call(network.call(method, JSON.parse(JSON.stringify(request)), { userId: userOf(client) }));
             if (respond) respond(res);
           });
         if (faults.on && rng.chance(faults.duplicate)) deliver(null);
@@ -285,6 +337,7 @@ export async function runSeed(seed, options = {}) {
   const actions = rng.int(40, 160);
   for (let n = 0; n < actions; n++) {
     await world.runUntil(world.time + rng.int(0, 8 * SECOND));
+    if (partitioned && accessRng.chance(0.06)) changeAccess();
     const client = rng.pick(clients);
     const roll = rng.next();
     if (client.instance.dead) {
@@ -318,7 +371,7 @@ export async function runSeed(seed, options = {}) {
     } else if (roll < 0.86) {
       void client.instance.engine.sync();
     } else if (roll < 0.9) {
-      const removed = server.pruneTombstones();
+      const removed = await world.call(server.pruneTombstones());
       if (removed) log(`server pruned ${removed} tombstones`);
     } else if (roll < 0.94) {
       // long offline period, long enough for tombstones to expire
@@ -326,7 +379,7 @@ export async function runSeed(seed, options = {}) {
       client.instance.engine.setOnline(false);
       log(`c${client.index} goes offline for a while`);
       await world.runUntil(world.time + rng.int(1, 4) * MINUTE);
-      server.pruneTombstones();
+      await world.call(server.pruneTombstones());
       client.online = true;
       client.instance.engine.setOnline(true);
     }
@@ -359,17 +412,17 @@ export async function runSeed(seed, options = {}) {
   if (quietRounds < 2) failures.push('clients never went quiet');
 
   // --- Checks ---------------------------------------------------------------------------------
-  const live = (collection) =>
-    server
-      .records()
-      .filter((r) => r.collection === collection && !r.deleted)
+  const stored = await server.records();
+  const live = (collection, user) =>
+    stored
+      .filter((r) => r.collection === collection && !r.deleted && canSee(user, r.id))
       .map((r) => ({ id: r.id, ...r.fields }))
       .sort((a, b) => (a.id < b.id ? -1 : 1));
   for (const client of clients) {
     const engine = client.instance.engine;
     for (const collection of ['items', 'notes']) {
       const mine = (await world.drive(engine.getAll(collection))).sort((a, b) => (a.id < b.id ? -1 : 1));
-      if (!jsonEqual(mine, live(collection))) failures.push(`c${client.index}: ${collection} differs from server\n  client: ${JSON.stringify(mine)}\n  server: ${JSON.stringify(live(collection))}`);
+      if (!jsonEqual(mine, live(collection, userOf(client)))) failures.push(`c${client.index}: ${collection} differs from server\n  client: ${JSON.stringify(mine)}\n  server: ${JSON.stringify(live(collection, userOf(client)))}`);
     }
     const pending = await world.drive(engine.pendingCount());
     if (pending !== 0) failures.push(`c${client.index}: ${pending} ops still pending`);
@@ -381,12 +434,14 @@ export async function runSeed(seed, options = {}) {
     client.instance.engine.stop();
     await world.drive(client.instance.engine.close());
   }
+  await network.close();
 
   return {
     seed,
     ok: failures.length === 0,
     failures,
-    stats: { policy, clients: nClients, writes: clients.reduce((n, c) => n + c.writes.length, 0), virtualSeconds: Math.round((world.time - T0) / 1000) },
+    digest: JSON.stringify(stored.map((r) => [r.version, r.collection, r.id, r.partition, r.deletedAt, r.deleteHlc, r.lastClientId, r.fields, r.fieldHlc])),
+    stats: { policy: custom ? 'custom' : policy, partitioned, clients: nClients, writes: clients.reduce((n, c) => n + c.writes.length, 0), virtualSeconds: Math.round((world.time - T0) / 1000) },
   };
 }
 

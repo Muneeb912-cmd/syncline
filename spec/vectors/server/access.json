@@ -1,0 +1,574 @@
+{
+  "spec": "spec/PROTOCOL.md",
+  "format": "spec/vectors/README.md",
+  "scenarios": [
+    {
+      "name": "a pull returns only the user's records",
+      "description": "Spec \u00a711: never more than the user may read.",
+      "config": {
+        "collections": {
+          "todos": {}
+        },
+        "now": 1733900000000,
+        "access": "per-user"
+      },
+      "steps": [
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-1",
+                  "clientId": "A",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "secret": 1
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000001:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "status": "applied"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "push": {
+            "user": "u2",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "ops": [
+                {
+                  "opId": "B-1",
+                  "clientId": "B",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r2",
+                  "kind": "put",
+                  "fields": {
+                    "mine": 1
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000001:00000:B"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "status": "applied"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "pull": {
+            "user": "u2",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "cursor": null,
+              "limit": 1000
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "changes": [
+                {
+                  "id": "r2",
+                  "fields": {
+                    "mine": 1
+                  }
+                }
+              ],
+              "hasMore": false
+            }
+          }
+        },
+        {
+          "pull": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "cursor": null,
+              "limit": 1000
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "changes": [
+                {
+                  "id": "r1",
+                  "fields": {
+                    "secret": 1
+                  }
+                }
+              ],
+              "hasMore": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "another user's record cannot be changed",
+      "description": "Every kind of op is rejected, and the record stays as it was.",
+      "config": {
+        "collections": {
+          "todos": {}
+        },
+        "now": 1733900000000,
+        "access": "per-user"
+      },
+      "steps": [
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-1",
+                  "clientId": "A",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "secret": 1
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000001:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "status": "applied"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "push": {
+            "user": "u2",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "ops": [
+                {
+                  "opId": "B-1",
+                  "clientId": "B",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "x": 1
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000001:00000:B"
+                },
+                {
+                  "opId": "B-2",
+                  "clientId": "B",
+                  "seq": 2,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "patch",
+                  "fields": {
+                    "x": 1
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000002:00000:B"
+                },
+                {
+                  "opId": "B-3",
+                  "clientId": "B",
+                  "seq": 3,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "delete",
+                  "baseVersion": null,
+                  "hlc": "001733900000003:00000:B"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "status": "rejected",
+                  "code": "FORBIDDEN"
+                },
+                {
+                  "status": "rejected",
+                  "code": "FORBIDDEN"
+                },
+                {
+                  "status": "rejected",
+                  "code": "FORBIDDEN"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "pull": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "cursor": null,
+              "limit": 1000
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "changes": [
+                {
+                  "id": "r1",
+                  "deleted": false,
+                  "fields": {
+                    "secret": 1
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a duplicate answer does not leak another user's record",
+      "description": "The retry of a rejected op is a duplicate. Its state must look as if the record did not exist.",
+      "config": {
+        "collections": {
+          "todos": {}
+        },
+        "now": 1733900000000,
+        "access": "per-user"
+      },
+      "steps": [
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-1",
+                  "clientId": "A",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "secret": 1
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000001:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "status": "applied"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "push": {
+            "user": "u2",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "ops": [
+                {
+                  "opId": "B-1",
+                  "clientId": "B",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "x": 1
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000001:00000:B"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "status": "rejected",
+                  "code": "FORBIDDEN"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "push": {
+            "user": "u2",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "ops": [
+                {
+                  "opId": "B-1",
+                  "clientId": "B",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "x": 1
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000001:00000:B"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "status": "duplicate",
+                  "version": null,
+                  "deleted": true
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "deletes reach only the owner",
+      "description": "",
+      "config": {
+        "collections": {
+          "todos": {}
+        },
+        "now": 1733900000000,
+        "access": "per-user"
+      },
+      "steps": [
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-1",
+                  "clientId": "A",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "secret": 1
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000001:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "status": "applied"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "pull": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "C",
+              "cursor": null,
+              "limit": 1000
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "changes": [
+                {
+                  "id": "r1"
+                }
+              ],
+              "cursor": {
+                "$capture": "mine"
+              }
+            }
+          }
+        },
+        {
+          "pull": {
+            "user": "u2",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "cursor": null,
+              "limit": 1000
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "changes": [],
+              "cursor": {
+                "$capture": "theirs"
+              }
+            }
+          }
+        },
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-2",
+                  "clientId": "A",
+                  "seq": 2,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "delete",
+                  "baseVersion": null,
+                  "hlc": "001733900000002:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "status": "applied"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "pull": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "C",
+              "cursor": {
+                "$ref": "mine"
+              },
+              "limit": 1000
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "changes": [
+                {
+                  "id": "r1",
+                  "deleted": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "pull": {
+            "user": "u2",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "B",
+              "cursor": {
+                "$ref": "theirs"
+              },
+              "limit": 1000
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "changes": []
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

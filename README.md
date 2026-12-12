@@ -2,7 +2,7 @@
 
 Offline-first data sync for React Native and the web. It works with any backend, has **no runtime dependencies** and connects directly to **Redux Toolkit**.
 
-> **Status: in development, nothing published yet.** The protocol ([spec/PROTOCOL.md](spec/PROTOCOL.md)), the core engine and a reference server (HTTP, SQLite) exist. The Redux binding and the persistent storage adapters do not yet. The plan is in [docs/ENGINEERING.md](docs/ENGINEERING.md).
+> **Status: in development, nothing published yet.** The protocol ([spec/PROTOCOL.md](spec/PROTOCOL.md)), the core engine, a reference server (HTTP, SQLite) and the [Redux Toolkit binding](packages/redux/README.md) exist. The persistent storage adapters do not yet. The plan is in [docs/ENGINEERING.md](docs/ENGINEERING.md).
 
 ## What it will do
 

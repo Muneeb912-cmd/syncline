@@ -26,3 +26,4 @@ One file per decision. Records 0001–0019 come from the decision log in [ENGINE
 | [0018](0018-network-detection.md) | Detect offline from transport failures, plus an optional app signal | Accepted |
 | [0019](0019-mit-license.md) | MIT license | Accepted |
 | [0020](0020-protocol-v1-refinements.md) | Protocol v1 refinements from Phase 1 | Accepted |
+| [0021](0021-scaling-and-extension-points.md) | Scaling limits and extension points | Accepted |

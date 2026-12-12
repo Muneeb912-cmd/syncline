@@ -7036,6 +7036,134 @@
           }
         }
       ]
+    },
+    {
+      "name": "the clientId \"server\" is reserved",
+      "description": "Spec §2.",
+      "config": {
+        "collections": {
+          "todos": {}
+        },
+        "now": 1733900000000
+      },
+      "steps": [
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "server",
+              "ops": [
+                {
+                  "opId": "server-1",
+                  "clientId": "server",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "a": 1
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000001:00000:server"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 400,
+            "body": {
+              "code": "BAD_REQUEST"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a field named __proto__ is rejected, one named constructor is data",
+      "description": "Spec §2. Field names must not reach language internals.",
+      "config": {
+        "collections": {
+          "todos": {}
+        },
+        "now": 1733900000000
+      },
+      "steps": [
+        {
+          "push": {
+            "user": "u1",
+            "body": {
+              "protocol": 1,
+              "schemaVersion": 1,
+              "clientId": "A",
+              "ops": [
+                {
+                  "opId": "A-1",
+                  "clientId": "A",
+                  "seq": 1,
+                  "collection": "todos",
+                  "recordId": "r1",
+                  "kind": "put",
+                  "fields": {
+                    "__proto__": {
+                      "x": 1
+                    }
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000001:00000:A"
+                },
+                {
+                  "opId": "A-2",
+                  "clientId": "A",
+                  "seq": 2,
+                  "collection": "todos",
+                  "recordId": "r2",
+                  "kind": "put",
+                  "fields": {
+                    "constructor": 1
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000002:00000:A"
+                },
+                {
+                  "opId": "A-3",
+                  "clientId": "A",
+                  "seq": 3,
+                  "collection": "todos",
+                  "recordId": "r2",
+                  "kind": "patch",
+                  "fields": {
+                    "constructor": 2
+                  },
+                  "baseVersion": null,
+                  "hlc": "001733900000003:00000:A"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "results": [
+                {
+                  "status": "rejected",
+                  "code": "VALIDATION"
+                },
+                {
+                  "status": "applied"
+                },
+                {
+                  "status": "applied",
+                  "fields": {
+                    "constructor": 2
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
     }
   ]
 }

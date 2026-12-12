@@ -32,10 +32,10 @@ Both requests are `POST` with a JSON body and a JSON response, over HTTPS:
 
 | Name | JSON type | Rules |
 |---|---|---|
-| **ClientId** | string | Identifies one installation. 1–128 characters. Clients SHOULD use a UUIDv7. A client MUST create a new one when its local data is wiped. |
+| **ClientId** | string | Identifies one installation. 1–128 characters. Clients SHOULD use a UUIDv7. A client MUST create a new one when its local data is wiped. `server` is reserved for changes the backend makes itself. |
 | **Collection** | string | Name of a set of records. 1–64 characters, matching `^[A-Za-z][A-Za-z0-9_-]*$`. |
 | **RecordId** | string | 1–128 characters. Unique within a collection. Clients SHOULD use UUIDv7 (RFC 9562). |
-| **Fields** | object | The record's data, without its id. Keys are 1–128 characters and MUST NOT start with `$` (reserved) or equal `id`. Values are any JSON value. |
+| **Fields** | object | The record's data, without its id. Keys are 1–128 characters and MUST NOT start with `$` (reserved) or equal `id` or `__proto__`. Values are any JSON value. |
 | **Version** | string | A non-negative integer in decimal with no leading zeros (`"0"`, `"1902"`). Encoded as a string so it stays exact beyond 2^53. Compare by length first, then lexicographically. |
 | **Cursor** | string or `null` | Opaque. Clients MUST store it and send it back unchanged, and MUST NOT parse it. `null` means "from the beginning". |
 | **Hlc** | string | A Hybrid Logical Clock timestamp (§3). |
@@ -189,7 +189,7 @@ The client MUST ignore a returned state whose `version` is older than the confir
 
 ## 6. Conflict policies
 
-Each collection has one policy, set on the server. Clients do not need to know it.
+Each collection has one policy, set on the server. Clients do not need to know it: they only see the status and state in the answer. A server MAY offer other policies, such as custom merge code, as long as every answer uses a status from §5.3 and carries the record's state after processing.
 
 | Policy | Rule |
 |---|---|
@@ -250,6 +250,8 @@ Every operation that changes stored state gives the record a new version from on
 - `changes` holds the **current state** of every record the user may read whose version is greater than the cursor, ordered by version ascending. Each record appears at most once.
 - `cursor` is the position after the last change returned. If `changes` is empty, it is a cursor at least as new as the one sent.
 - With `cursor: null` (first sync or reset), the server MAY leave out tombstones of records deleted **before** that first request. It MUST include tombstones of records deleted while the snapshot is paging: a record returned live on an earlier page may have been deleted since, and only its tombstone tells the client.
+- **Losing access:** when a record the user could read changes so that they no longer may, the server MUST send it as `deleted: true` with its version and no `fields`. When the set of records a user may read changes for another reason, such as leaving a team, the server MUST answer the next pull with `RESET_REQUIRED`; the snapshot then adds and removes what changed. The reference server detects this with a fingerprint of the user's partitions in its opaque cursor.
+- A page MAY hold fewer changes than `limit`, even none, while `hasMore` is `true`, but then its `cursor` MUST differ from the one sent. Clients MUST NOT limit the number of pages.
 - Clients MUST apply one page and save its `cursor` in the same local transaction.
 - A client MUST ignore changes for collections it does not know, and MUST keep fields it does not know.
 
@@ -265,6 +267,7 @@ A pull from `cursor: null` is a **snapshot**. A record that is in the client's l
 - The server MAY then remove tombstones. It MUST remember the highest version it has removed, `prunedVersion`.
 - A pull whose cursor is older than `prunedVersion` MUST fail with `RESET_REQUIRED` (§9). The client then runs a snapshot (§7.3), keeping its outbox.
 - While a snapshot is paging (a pull that began at `null` and has had `hasMore: true`), the server MUST answer `RESET_REQUIRED` only if it removed a tombstone of a record deleted after the snapshot began. Removing older tombstones does not affect a snapshot, because the snapshot removes what it did not see. Otherwise pruning during a long snapshot could restart it again and again. The server keeps track of this in its opaque cursor; the reference server uses `s<start>.<position>` for snapshot cursors.
+- A pull whose cursor is ahead of the server's newest version, for example after the database was restored from a backup, MUST fail with `RESET_REQUIRED`.
 - The server MUST remember each client's highest processed `seq` for at least `tombstoneRetention` since that client's last push.
 
 ---
@@ -277,7 +280,7 @@ Errors other than per-operation results use an HTTP status and a JSON body `{ "c
 |---|---|---|---|
 | 400 | `BAD_REQUEST` | The request does not match this spec. | Stop syncing and report. This is a bug. |
 | 401 / 403 | `UNAUTHORIZED` / `FORBIDDEN` | Not authenticated or not allowed at all. | Pause, ask the app for new credentials, resume when told. |
-| 409 | `RESET_REQUIRED` | The cursor is older than retained tombstones. | Snapshot from `null`, keep the outbox. |
+| 409 | `RESET_REQUIRED` | The cursor cannot be continued: older than retained tombstones, ahead of the server, or made before the user's access changed. | Snapshot from `null`, keep the outbox. |
 | 413 | `TOO_LARGE` | The request is over a size limit. | Retry with fewer operations. |
 | 426 | `UPGRADE_REQUIRED` | `protocol` or `schemaVersion` is no longer supported. | Stop syncing, keep local writes, tell the app. |
 | 429 / 5xx | any | Temporary. | Retry with exponential backoff and full jitter. Honour `Retry-After` (seconds). |
@@ -301,7 +304,7 @@ Servers MUST validate every request against this spec before using it. Clients a
 ## 11. Security
 
 - The server MUST authenticate every request and MUST authorize every operation against the record and the user. Being in a client's outbox grants nothing.
-- The server MUST only return records the user may read, on both pull and push results.
+- The server MUST only return records the user may read, on both pull and push results. A push result for a record they may not read, `duplicate` included, MUST NOT reveal its `fields`.
 - `clientId` is not a credential. The server SHOULD bind each `clientId` to the first user that used it, and reject its use by another user with `FORBIDDEN`.
 
 ---
